@@ -218,3 +218,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local Kaggle credentials and downloaded competition data
+kaggle_key.txt
+data/
+artifacts/
