@@ -15,17 +15,31 @@ process.on('uncaughtException', error => {
 if (!token) throw new Error('No standalone Kaggle API token line found in kaggle_key.txt');
 let sequence = 0;
 let session;
+async function readKaggleProgress(request) {
+  try {
+    return await request();
+  } catch (error) {
+    if (error.message!=='fetch failed' && !['TimeoutError','AbortError'].includes(error.name) &&
+        !/^MCP HTTP (408|429|5\d\d)$/.test(error.message)) throw error;
+    await new Promise(resolve=>setTimeout(resolve,1200));
+    return request();
+  }
+}
 async function rpc(method, params) {
-  const response = await fetch('https://www.kaggle.com/mcp', {
-    method: 'POST',
-    headers: {Authorization: `Bearer ${token}`, Accept: 'application/json, text/event-stream',
-      'Content-Type': 'application/json', ...(session ? {'Mcp-Session-Id': session} : {})},
-    body: JSON.stringify({jsonrpc: '2.0', id: ++sequence, method, params}),
-    signal: AbortSignal.timeout(120000),
-  });
-  if (!response.ok) throw new Error(`MCP HTTP ${response.status}`);
-  session = response.headers.get('Mcp-Session-Id') ?? session;
-  const raw = await response.text();
+  const progress = command==='progress';
+  const fetchPayload = async () => {
+    const response = await fetch('https://www.kaggle.com/mcp', {
+      method: 'POST',
+      headers: {Authorization: `Bearer ${token}`, Accept: 'application/json, text/event-stream',
+        'Content-Type': 'application/json', ...(session ? {'Mcp-Session-Id': session} : {})},
+      body: JSON.stringify({jsonrpc: '2.0', id: ++sequence, method, params}),
+      signal: AbortSignal.timeout(progress?30000:120000),
+    });
+    if (!response.ok) throw new Error(`MCP HTTP ${response.status}`);
+    session = response.headers.get('Mcp-Session-Id') ?? session;
+    return response.text();
+  };
+  const raw = await (progress?readKaggleProgress(fetchPayload):fetchPayload());
   const payload = raw.startsWith('event:') || raw.startsWith('data:')
     ? JSON.parse(raw.split('\n').find(line => line.startsWith('data:')).slice(5)) : JSON.parse(raw);
   if (payload.error) throw new Error(JSON.stringify(payload.error));
@@ -33,30 +47,32 @@ async function rpc(method, params) {
 }
 const args = process.argv.slice(2);
 const round = args.find(a => a.startsWith('--round='))?.split('=')[1] ?? '10';
-if (!['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31', '32', '33', '34', '35', '36', '37', '38', '39', '40', '41', '42', '43', '44', '45', '47', '48', '49', '50', '51'].includes(round)) throw new Error('Supported rounds:1 through45 and47 through51;46 is local saved-vector research');
+if (!['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31', '32', '33', '34', '35', '36', '37', '38', '39', '40', '41', '42', '43', '44', '45', '47', '48', '49', '50', '51', '52', '53', '54', '55', '56', '57', '58', '59','60','61','62','63'].includes(round)) throw new Error('Supported rounds:1 through45 and47 through58;46 is local saved-vector research');
 const splitSeed = args.find(a => a.startsWith('--split-seed='))?.split('=')[1] ?? (Number(round) >= 10 && !['13', '16'].includes(round) ? '42' : '20261104');
 if (!['42', '20261104'].includes(splitSeed)) throw new Error('Unsupported validation regime');
 const smoke = args.includes('--smoke');
 const resume = args.includes('--resume');
 const supersedePreflight = args.includes('--supersede-preflight');
 const completeBatch = args.includes('--complete-batch');
-if (supersedePreflight && (round !== '14' || !smoke || resume))
-  throw new Error('Superseding is limited to a corrected round-14 resource preflight');
+if (supersedePreflight && (!['14','54'].includes(round) || !smoke || resume))
+  throw new Error('Superseding is limited to a corrected round 14 or 54 resource preflight');
 const version = args.find(a => a.startsWith('--version='))?.split('=')[1];
 if (version && !/^\d+$/.test(version)) throw new Error('Version must be a positive integer');
 const [command, argument] = args.filter(a => !a.startsWith('--round=') && !a.startsWith('--split-seed=') && !a.startsWith('--version=') && !['--smoke', '--resume', '--supersede-preflight', '--complete-batch'].includes(a));
-if (completeBatch && (command !== 'watch' || !['14', '20', '23', '27', '28', '31', '33', '35', '38', '40', '44', '48'].includes(round)))
+if (completeBatch && (command !== 'watch' || !['14', '20', '23', '27', '28', '31', '33', '35', '38', '40', '44', '48', '52', '53', '54', '55', '56', '57', '58', '59','60','61','62','63'].includes(round)))
   throw new Error('Automatic batch completion is limited to the authorized round-14/20/23/27/28 monitors');
 if(completeBatch&&['27','28','31','33','35'].includes(round)&&smoke)throw new Error('Automatic new-model handoff monitors the full run; its resource probe must pass the separate full-launch guard first');
 
+if(round==='61'&&(resume||command==='submit'||completeBatch))throw new Error('Use the dedicated E68 audit for the refit comparison');
 if(round==='45'&&(smoke||resume||command==='submit'))throw new Error('Secondary meta validation has no competition submission');
 if(round==='43'&&(smoke||resume||command==='submit'))throw new Error('Round43 is a label-free partition diagnostic without a competition candidate');
 if(round==='42'&&(smoke||resume))throw new Error('Multisource comparison requires independent audit before candidate submission is enabled');
-if(round==='47'&&(smoke||resume))throw new Error('E53 requires its frozen paired bundle and full meta CV');
+if(['47','59'].includes(round)&&(smoke||resume))throw new Error('E53 requires its frozen paired bundle and full meta CV');
 if(round==='48'&&(resume||command==='submit'||completeBatch&&smoke))throw new Error('E54 submission requires its own incremental review; automatic handoff requires full CV');
 if(round==='49'&&(resume||completeBatch||command==='submit'))throw new Error('E55 base predictions require measured CPU gates and independent incremental review');
 if(round==='50'&&(smoke||resume||completeBatch))throw new Error('E55 fixed incremental stack requires complete audited sources');
 if(round==='51'&&(smoke||resume||completeBatch))throw new Error('E54 fixed incremental stack requires complete audited sources');
+if(['52','53','54','55','56','57','58','60','62','63'].includes(round)&&resume)throw new Error('Inspect target-encoding checkpoints before implementing an exact completed-fold resume');
 if(round==='41'&&(smoke||resume||command==='submit'))throw new Error('Round41 is an inference diagnostic with no competition candidate');
 if(round==='40'&&(!smoke||resume||command==='submit'))throw new Error('E46 currently supports only its bounded resource probe');
 if(round==='39'&&(smoke||resume))throw new Error('Round39 requires full audited inputs without smoke or resume');
@@ -64,9 +80,23 @@ if(round==='31'&&resume)throw new Error('Inspect the saved smooth checkpoints be
 if(round==='38'&&completeBatch)throw new Error('Support probe/full results require explicit audit before automatic handoff is enabled');
 if(round==='35'&&(smoke||resume))throw new Error('Negative-only Cleanlab uses the already-proven full-row pipeline; inspect checkpoints before any resume');
 if(['31','33','35','38'].includes(round)&&command==='submit')throw new Error('A resource probe has no competition submission');
-const artifactDir = round === '1' ? 'artifacts' : `artifacts/round${round}${smoke ? '/preflight' : ''}`;
+const newRecipe = ['53','54','55','56','57','58','60','62','63'].includes(round);
+const frequencyRecipe = ['55','57'].includes(round);
+const cpuFrequency = round==='57';
+const pairedRecipe = round==='53' || frequencyRecipe;
+const densityRecipe = round==='56';
+const sparseDigits = round==='58';
+const atypicality = round==='60';
+const fourier = round==='62';
+const countTree = round==='63';
+const denseCorrectionWidth = fourier ? 256 : atypicality ? 16 : 0;
+const replayE58 = sparseDigits || countTree || denseCorrectionWidth > 0;
+const recipeKind = {'53':'excess_risk','54':'digit_cnn','55':'source_frequency','56':'density_qda','57':'source_frequency','58':'sparse_digits','60':'atypicality','62':'fourier','63':'count_tree'}[round];
+const confirmation = (newRecipe || round==='61') && splitSeed !== '42';
+if(confirmation && (smoke || command==='submit')) throw new Error('Repeat split is for confirmation only');
+const artifactDir = round === '1' ? 'artifacts' : `artifacts/round${round}${smoke ? '/preflight' : confirmation ? '/confirmation' : ''}`;
 fs.mkdirSync(artifactDir, {recursive: true});
-if (!['prepare-count-inputs','audit-tan','audit-tan-probe','audit-tail','audit-tail-probe','audit-tail-ensembles','prepare-tail-submissions','audit-multisource','prepare-multisource-submissions','audit-support-comparison','prepare-support-submissions','audit-support','prepare-expansion-submissions','audit-expansion','search-cleanlab-members','audit-cleanlab-members','search-cleanlab-logit','audit-cleanlab-logit'].includes(command) && !['validate', 'audit', 'audit-saved-ensembles', 'audit-public-ensembles', 'audit-ranking', 'audit-foundation-ensembles', 'audit-neural-ensembles', 'audit-column-ensembles', 'prepare-new-submissions', 'audit-cleanlab-probe', 'audit-smooth-probe', 'diagnose-ensemble', 'prepare-foundation-submissions', 'prepare-public-submissions', 'prepare-stack-submissions', 'audit-public', 'review-c1', 'prepare-final', 'review-e15', 'review-source', 'prepare-refit', 'search-blends', 'audit-domain', 'review-distill', 'search-student-blends', 'audit-student-blends', 'review-logit', 'watch', 'ensemble', 'self-check'].includes(command))
+if (!['audit-refit-policy','audit-new-recipe','prepare-recipe-submission','prepare-amount-submission','prepare-amount-exploratory','audit-target','prepare-target-submissions'].includes(command) && !['prepare-count-inputs','audit-tan','audit-tan-probe','audit-tail','audit-tail-probe','audit-tail-ensembles','prepare-tail-submissions','audit-multisource','prepare-multisource-submissions','audit-support-comparison','prepare-support-submissions','audit-support','prepare-expansion-submissions','audit-expansion','search-cleanlab-members','audit-cleanlab-members','search-cleanlab-logit','audit-cleanlab-logit'].includes(command) && !['validate', 'audit', 'audit-saved-ensembles', 'audit-public-ensembles', 'audit-ranking', 'audit-foundation-ensembles', 'audit-neural-ensembles', 'audit-column-ensembles', 'prepare-new-submissions', 'audit-cleanlab-probe', 'audit-smooth-probe', 'diagnose-ensemble', 'prepare-foundation-submissions', 'prepare-public-submissions', 'prepare-stack-submissions', 'audit-public', 'review-c1', 'prepare-final', 'review-e15', 'review-source', 'prepare-refit', 'search-blends', 'audit-domain', 'review-distill', 'search-student-blends', 'audit-student-blends', 'review-logit', 'watch', 'ensemble', 'self-check'].includes(command))
   await rpc('initialize', {protocolVersion: '2025-03-26', capabilities: {}, clientInfo: {name: 'fraud-modeling', version: '1.0'}});
 let candidates = round === '1'
   ? ['linear', 'xgb_shallow', 'xgb_deep', 'catboost', 'blend'].map(model => ({model, filename: `submission_${model}.csv`}))
@@ -95,6 +125,7 @@ if (Number(round) >= 10) {
   if (round === '16') notebook.kernelSlug = 'credit-fraud-c2-source-confirmation';
   if (round === '17') notebook.kernelSlug = 'credit-fraud-c2-full-data-refit';
   if (round === '19') notebook.kernelSlug = 'credit-fraud-train-test-shift-probe';
+  if (round === '61') notebook.kernelSlug = smoke ? 'credit-fraud-refit-policy-probe' : 'credit-fraud-refit-policy-cv';
   if (round === '20') notebook.kernelSlug = 'credit-fraud-c2-fold-local-distillation';
   if (round === '21') notebook.kernelSlug = 'credit-fraud-saved-oof-ensembles';
   if (round === '22') notebook.kernelSlug = 'credit-fraud-public-diversity-rank-stacks';
@@ -117,7 +148,18 @@ if (Number(round) >= 10) {
   if (round === '40') notebook.kernelSlug = 'credit-fraud-three-leaf-resource-probe';
   if (round === '41') notebook.kernelSlug = 'credit-fraud-fold-inference-diagnostic';
   if (round === '42') notebook.kernelSlug = 'credit-fraud-multisource-stability-stacks';
+  if (round === '59') notebook.kernelSlug = 'credit-fraud-new-foundation-pairs';
   if (round === '47') notebook.kernelSlug = 'credit-fraud-missing-family-stack';
+  if (countTree) notebook.kernelSlug = smoke ? 'credit-fraud-count-tree-probe' : 'credit-fraud-count-tree-cv';
+  if (fourier) notebook.kernelSlug = smoke ? 'credit-fraud-fourier-correction-probe' : 'credit-fraud-fourier-correction-cv';
+  if (atypicality) notebook.kernelSlug = smoke ? 'credit-fraud-atypicality-probe' : 'credit-fraud-atypicality-cv';
+  if (sparseDigits) notebook.kernelSlug = smoke ? 'credit-fraud-sparse-digits-probe' : 'credit-fraud-sparse-digits-cv';
+  if (cpuFrequency) notebook.kernelSlug = smoke ? 'credit-fraud-source-frequency-cpu-probe' : 'credit-fraud-source-frequency-cpu-cv';
+  if (densityRecipe) notebook.kernelSlug = smoke ? 'credit-fraud-gaussian-density-probe' : 'credit-fraud-gaussian-density-cv';
+  if (round === '55') notebook.kernelSlug = smoke ? 'credit-fraud-source-frequency-probe' : 'credit-fraud-source-frequency-cv';
+  if (round === '54') notebook.kernelSlug = smoke ? 'credit-fraud-digit-cnn-probe' : 'credit-fraud-digit-cnn-cv';
+  if (round === '53') notebook.kernelSlug = smoke ? 'credit-fraud-excess-risk-probe' : 'credit-fraud-excess-risk-cv';
+  if (round === '52') notebook.kernelSlug = smoke ? 'credit-fraud-interaction-te-probe' : 'credit-fraud-interaction-te-cv';
   if (round === '48') notebook.kernelSlug = smoke?'credit-fraud-count-matched-resource-probe':'credit-fraud-count-matched-cv';
   if (round === '49') notebook.kernelSlug = smoke?'credit-fraud-tan-resource-probe':'credit-fraud-tan-cv';
   if (round === '50') notebook.kernelSlug = 'credit-fraud-tan-incremental-stack';
@@ -126,7 +168,8 @@ if (Number(round) >= 10) {
   if (round === '44') notebook.kernelSlug = smoke?'credit-fraud-token-tail-resource-probe':'credit-fraud-token-tail-cv';
   if (round === '45') notebook.kernelSlug = 'credit-fraud-secondary-meta-validation';
   if (round === '38') notebook.kernelSlug = smoke?'credit-fraud-response-support-probe':'credit-fraud-response-support-cv';
-  if (smoke) notebook.kernelSlug = round === '49' ? 'credit-fraud-tan-resource-probe' : round === '48' ? 'credit-fraud-count-matched-resource-probe' : round === '44' ? 'credit-fraud-token-tail-resource-probe' : round === '40' ? 'credit-fraud-three-leaf-resource-probe' : round === '38' ? 'credit-fraud-response-support-probe' : round === '33' ? 'credit-fraud-cleanlab-resource-probe' : round === '31' ? 'credit-fraud-c2-smooth-resource-probe' : round === '28' ? 'credit-fraud-column-lm-resource-probe' : round === '27' ? 'credit-fraud-c2-neural-resource-probe' : round === '23' ? 'credit-fraud-tabicl-c2-resource-probe' : round === '14' ? 'credit-fraud-realmlp-c1-preflight' : 'credit-fraud-c1-preflight';
+  if (confirmation) notebook.kernelSlug += '-confirmation';
+  if (smoke) notebook.kernelSlug = round==='61' ? 'credit-fraud-refit-policy-probe' : countTree ? 'credit-fraud-count-tree-probe' : fourier ? 'credit-fraud-fourier-correction-probe' : atypicality ? 'credit-fraud-atypicality-probe' : sparseDigits ? 'credit-fraud-sparse-digits-probe' : cpuFrequency ? 'credit-fraud-source-frequency-cpu-probe' : densityRecipe ? 'credit-fraud-gaussian-density-probe' : round === '55' ? 'credit-fraud-source-frequency-probe' : round === '54' ? 'credit-fraud-digit-cnn-probe' : round === '53' ? 'credit-fraud-excess-risk-probe' : round === '52' ? 'credit-fraud-interaction-te-probe' : round === '49' ? 'credit-fraud-tan-resource-probe' : round === '48' ? 'credit-fraud-count-matched-resource-probe' : round === '44' ? 'credit-fraud-token-tail-resource-probe' : round === '40' ? 'credit-fraud-three-leaf-resource-probe' : round === '38' ? 'credit-fraud-response-support-probe' : round === '33' ? 'credit-fraud-cleanlab-resource-probe' : round === '31' ? 'credit-fraud-c2-smooth-resource-probe' : round === '28' ? 'credit-fraud-column-lm-resource-probe' : round === '27' ? 'credit-fraud-c2-neural-resource-probe' : round === '23' ? 'credit-fraud-tabicl-c2-resource-probe' : round === '14' ? 'credit-fraud-realmlp-c1-preflight' : 'credit-fraud-c1-preflight';
 }
 if (version || remote?.executionVersion) {
   notebook.versionLabel = 'v' + (version ?? remote.executionVersion);
@@ -351,6 +394,225 @@ async function completeNeuralBatch(runChild,state,comparisonRound='29') {
   }
   throw new Error('Incremental submissions still awaiting scores; retain existing refs and do not resubmit');
 }
+async function completeNewRecipe(runChild,state) {
+  const audit = JSON.parse(fs.readFileSync(`${artifactDir}/recipe_audit.json`));
+  if (!audit.points.blend.primary_pass) {
+    state('completed_below_promotion_screen',{result:audit.points});
+    return;
+  }
+  state('confirming_on_second_split',{result:audit.points,split_seed:20261104});
+  const confirmOptions={smoke:false,splitSeed:'20261104',version:undefined};
+  for (const recipe of round==='54'?['53','54']:[round]) {
+    const dir=`artifacts/round${recipe}/confirmation`;
+    fs.mkdirSync(dir,{recursive:true});
+    const stamp=dir+'/recipe_audit.json', lease=dir+'/monitor.lock';
+    const until=Date.now()+6.5*60*60*1000;
+    while (!fs.existsSync(stamp)) {
+      let fd;
+      try { fd=fs.openSync(lease,'wx'); }
+      catch (error) {
+        if(error.code!=='EEXIST'||Date.now()>until)throw error;
+        await new Promise(resolve=>setTimeout(resolve,45000));
+        continue;
+      }
+      try {
+        fs.writeFileSync(fd,String(process.pid));
+        if (!fs.existsSync(stamp)) {
+          if (!fs.existsSync(dir+'/remote.json'))console.log(runChild('launch-api',recipe,confirmOptions));
+          console.log(runChild('watch',recipe,{...confirmOptions,timeout:6.6*60*60*1000}));
+          if (!fs.existsSync(stamp))throw new Error('Confirmation stopped before its audited outputs');
+        }
+      } finally {
+        fs.closeSync(fd);
+        fs.unlinkSync(lease);
+      }
+    }
+  }
+  try { console.log(runChild('prepare-recipe-submission')); }
+  catch (error) {
+    if (!String(error).includes('gain did not repeat')) throw error;
+    state('confirmation_below_control',{result:audit.points});return;
+  }
+  if (fourier || countTree) {
+    state('confirmed_candidate_prepared');
+    return;
+  }
+  state('submitting_confirmed_blend');
+  console.log(runChild('submit'));
+  for (let poll=0;poll<30;poll++) {
+    console.log(runChild('scores'));
+    const [entry]=JSON.parse(fs.readFileSync(`${artifactDir}/submissions.json`));
+    if (entry.scoring?.status==='COMPLETE') {
+      const [lock]=JSON.parse(fs.readFileSync(`${artifactDir}/candidates.json`));
+      if (!entry.scoring.public_score || entry.sha256!==lock.sha256 ||
+          entry.scoring.ref!==entry.result.ref || entry.scoring.file_name!==lock.filename ||
+          Number(entry.scoring.total_bytes)!==fs.statSync(`${artifactDir}/${lock.filename}`).size ||
+          Date.parse(entry.scoring.date)<Date.parse(lock.locked_at))
+        throw new Error('Kaggle scoring or locked submission bytes differ');
+      state('confirmed_submission_complete',{ref:entry.result.ref,public_auc:Number(entry.scoring.public_score),lock});
+      return;
+    }
+    if (['ERROR','INVALID','CANCELLED'].includes(entry.scoring?.status)) throw new Error('Kaggle scoring error');
+    await new Promise(resolve=>setTimeout(resolve,15000));
+  }
+  throw new Error('Scoring pending. Follow the recorded submission reference.');
+}
+
+function prepareRecipeSubmission(verifyOnly=false) {
+  if (!newRecipe||smoke||confirmation) throw new Error('Use primary recipe results');
+  const audit=auditNewRecipe();
+  if (!audit.points.blend.primary_pass) throw new Error('Primary blend falls below the planned promotion screen');
+  const readRepeat=(n)=>{
+    const dir=`artifacts/round${n}/confirmation`;
+    const a=JSON.parse(fs.readFileSync(dir+'/recipe_audit.json'));
+    const r=JSON.parse(fs.readFileSync(dir+'/remote.json'));
+    if(a.round!==n||a.seed!==20261104||a.source_sha256!==r.pipeline_sha256 ||
+       a.source_sha256!==JSON.parse(fs.readFileSync(`artifacts/round${n}/preflight/remote.json`)).pipeline_sha256)
+      throw new Error('Repeat split audit or source mismatch');
+    return {audit:a,foldSha:JSON.parse(fs.readFileSync(dir+'/summary.json')).fold_sha256};
+  };
+  const current=readRepeat(round), control=round==='54'?readRepeat('53'):current;
+  const kind=recipeKind;
+  const confirmationGain=current.audit.points[kind].auc-control.audit.points[replayE58?'excess_risk':densityRecipe?'density_diagonal':'interaction_te'].auc;
+  if(current.foldSha!==control.foldSha||!(confirmationGain>0)||
+     (countTree&&!(current.audit.points.count_tree.auc>current.audit.points.raw_tree.auc)))
+    throw new Error('The gain did not repeat against the fold-matched internal control');
+  const z=readPredictionArchive(`${artifactDir}/predictions.npz`);
+  const reference=readPredictionArchive('artifacts/round42/predictions.npz');
+  const p=z[`r${round}_${kind}_test`],b=reference.r42_rank_mild_test;
+  const test=Float32Array.from(b,(v,i)=>Math.fround(Math.fround(Math.fround(.9)*v)+Math.fround(Math.fround(.1)*p[i])));
+  const model=`r${round}_${kind}_w10`,filename=`submission_${model}.csv`;
+  const body='id,is_fraud\r\n'+Array.from(z.test_id,(id,i)=>`${id},${test[i].toFixed(10)}\r\n`).join('');
+  const hash=crypto.createHash('sha256').update(body).digest('hex');
+  if(verifyOnly || candidates.length) {
+    if(candidates.length!==1||candidates[0].model!==model||candidates[0].filename!==filename||
+       candidates[0].sha256!==hash||fs.readFileSync(`${artifactDir}/${filename}`,'utf8')!==body)
+      throw new Error('Locked recipe submission differs from verified blend');
+  } else {
+    candidates=[{model,filename,sha256:hash,oof_auc:audit.points.blend.auc,confirmation_gain:confirmationGain,
+      locked_at:new Date().toISOString(),
+      description:`90% round42 stack + 10% ${kind}. Five-fold seed42 OOF ${audit.points.blend.auc.toFixed(10)}. Internal repeat-split native gain ${confirmationGain.toFixed(10)}. GPT2 Masaya Kawamata and Chris Deotte CC BY 4.0.`}];
+    fs.writeFileSync(`${artifactDir}/${filename}`,body);
+    fs.writeFileSync(`${artifactDir}/candidates.json`,JSON.stringify(candidates,null,2));
+  }
+  validateSubmissions({[model+'_test']:test});
+}
+
+async function prepareAmountSubmission(verifyOnly=false, exploratory=false) {
+  if(round!=='53'||smoke||confirmation) throw new Error('E62 requires the primary excess-risk archive');
+  auditNewRecipe();
+  const load=file=>JSON.parse(fs.readFileSync(file,'utf8'));
+  const primary=readPredictionArchive('artifacts/round53/predictions.npz');
+  const repeat=readPredictionArchive('artifacts/round53/confirmation/predictions.npz');
+  const champion=readPredictionArchive('artifacts/round42/predictions.npz');
+  const primarySummary=load('artifacts/round53/summary.json');
+  const repeatSummary=load('artifacts/round53/confirmation/summary.json');
+  const repeatAudit=load('artifacts/round53/confirmation/recipe_audit.json');
+  const repeatManifest=load('artifacts/round53/confirmation/remote.json');
+  if (repeatAudit.round!=='53'||repeatAudit.seed!==20261104||repeatSummary.status!=='complete'||
+      repeatSummary.split_seed!==20261104||repeatAudit.source_sha256!==repeatManifest.pipeline_sha256||
+      repeatAudit.source_sha256!==primarySummary.code_sha256||repeatSummary.code_sha256!==repeatAudit.source_sha256||
+      repeatSummary.fold_sha256===primarySummary.fold_sha256||
+      crypto.createHash('sha256').update(Buffer.from(repeat.fold)).digest('hex')!==repeatSummary.fold_sha256)
+    throw new Error('E62 confirmation did not refit the frozen model on the alternate outer split');
+  for(const key of ['train_id','test_id','target'])
+    if(repeat[key].length!==primary[key].length||!repeat[key].every((v,i)=>v===primary[key][i]))
+      throw new Error('E62 confirmation row IDs or labels differ');
+  const readline=await import('node:readline');
+  async function amounts(split,ids) {
+    const stream=fs.createReadStream(`data/${split}.csv`);
+    const hash=crypto.createHash('sha256'), out=new Float64Array(ids.length);
+    stream.on('data',part=>hash.update(part));
+    let width=0,row=0;
+    for await(const line of readline.createInterface({input:stream,crlfDelay:Infinity})) {
+      const fields=line.split(',');
+      if(!width){
+        if(fields[0]!=='id'||fields[1]!=='amount_usd')throw new Error('E62 data columns differ');
+        width=fields.length;continue;
+      }
+      if(row>=ids.length||fields.length!==width||fields[0]!==String(ids[row])||
+         !fields[1]||!Number.isFinite(Number(fields[1]))) throw new Error('E62 raw amount alignment failed');
+      out[row++]=Number(fields[1]);
+    }
+    if(row!==ids.length||hash.digest('hex')!==primarySummary.fingerprints[split])
+      throw new Error('E62 dataset fingerprint differs');
+    return out;
+  }
+  const raw=await amounts('train',primary.train_id);
+  const mix=(base,extra,x)=>Float32Array.from(base,(v,i)=>{
+    const w=x===null||x[i]<100?.1:Math.max(0,.1*(250-x[i])/150);
+    return Math.fround(Math.fround(Math.fround(1-w)*v)+Math.fround(Math.fround(w)*extra[i]));
+  });
+  function compare(base,extra,fold) {
+    const tapered=mix(base,extra,raw), fixed=mix(base,extra,null), y=primary.target;
+    const auc=rocAuc(y,tapered), gain=auc-rocAuc(y,base);
+    const fixedGain=auc-rocAuc(y,fixed);
+    const groups=Array.from({length:5},()=>[]);
+    fold.forEach((f,i)=>groups[f].push(i));
+    const deltas=groups.map(ids=>rocAuc(y,tapered,ids)-rocAuc(y,base,ids));
+    return {auc,gain,gain_vs_fixed:fixedGain,fold_deltas:deltas,fold_wins:deltas.filter(v=>v>0).length};
+  }
+  const original=compare(champion.r42_rank_mild_oof,primary.r53_excess_risk_oof,primary.fold);
+  const confirmed=compare(repeat.r53_interaction_te_oof,repeat.r53_excess_risk_oof,repeat.fold);
+  const repeatedNativeGain=repeatAudit.points.excess_risk.auc-repeatAudit.points.interaction_te.auc;
+  const primaryPassed=original.gain>=.00005&&original.fold_wins>=4&&original.gain_vs_fixed>0;
+  const improvedControl=confirmed.gain>0&&repeatedNativeGain>0;
+  const passed=primaryPassed&&improvedControl&&confirmed.gain_vs_fixed>0;
+  const exploratoryEligible=primaryPassed&&improvedControl&&!passed;
+  const review={experiment:'E62',original,confirmed,repeated_native_gain:repeatedNativeGain,passed,exploratoryEligible};
+  fs.writeFileSync('artifacts/e62_amount_confirmation.json',JSON.stringify(review,null,2)+'\n');
+  console.log(JSON.stringify(review));
+  if(!(passed||exploratory&&exploratoryEligible))
+    throw new Error('E62 did not meet the required alternate-fold evidence for this submission mode');
+  const test=mix(champion.r42_rank_mild_test,primary.r53_excess_risk_test,await amounts('test',primary.test_id));
+  const model='r53_amount_taper',filename=`submission_${model}.csv`;
+  const contents='id,is_fraud\r\n'+Array.from(primary.test_id,(id,i)=>`${id},${test[i].toFixed(10)}\r\n`).join('');
+  const sha256=crypto.createHash('sha256').update(contents).digest('hex');
+  if(verifyOnly||candidates.length) {
+    if(candidates.length!==1||candidates[0].model!==model||candidates[0].filename!==filename||
+       candidates[0].sha256!==sha256||Boolean(candidates[0].research_only)!==exploratory||
+       fs.readFileSync(`${artifactDir}/${filename}`,'utf8')!==contents)
+      throw new Error('E62 locked submission differs from the audited blend');
+  } else {
+    candidates=[{model,filename,sha256,oof_auc:original.auc,repeat_gain:confirmed.gain,
+      locked_at:new Date().toISOString(),research_only:exploratory,
+      description:`E62 fixed amount-tapered excess-risk blend. OOF ${original.auc.toFixed(10)}. ${exploratory
+        ? 'Exploratory: positive repeat gain against the matched control; taper increment did not repeat.'
+        : 'Confirmed on fresh outer folds.'} GPT2 Masaya Kawamata and Chris Deotte CC BY 4.0.`}];
+    fs.writeFileSync(`${artifactDir}/${filename}`,contents);
+    fs.writeFileSync(`${artifactDir}/candidates.json`,JSON.stringify(candidates,null,2));
+  }
+  validateSubmissions({[model+'_test']:test});
+}
+
+async function completeTargetBatch(runChild,state) {
+  state('auditing_target_cv');console.log(runChild('audit-target'));
+  let s=JSON.parse(fs.readFileSync(`${artifactDir}/summary.json`));
+  if(!s.target_submission_review){state('preparing_two_fixed_target_blends');console.log(runChild('prepare-target-submissions'));}
+  state('submitting_fixed_exploratory_target_blends');console.log(runChild('submit'));
+  for(let poll=0;poll<30;poll++) {
+    console.log(runChild('scores'));
+    const ledger=JSON.parse(fs.readFileSync(`${artifactDir}/submissions.json`));
+    if(ledger.some(v=>['ERROR','INVALID','CANCELLED'].includes(v.scoring?.status)))throw new Error('Target submission scoring failed; retain refs and inspect');
+    if(ledger.length===2&&ledger.every(v=>v.scoring?.status==='COMPLETE'&&Number.isFinite(Number(v.scoring.public_score)))) {
+      s=JSON.parse(fs.readFileSync(`${artifactDir}/summary.json`));const review=s.target_submission_review;
+      const acceptance=ledger.map(v=>{
+        const c=review.candidates.find(c=>c.model===v.model),bytes=fs.readFileSync(`${artifactDir}/${c.filename}`);
+        if(v.sha256!==c.sha256||crypto.createHash('sha256').update(bytes).digest('hex')!==c.sha256||
+           Number(v.scoring.total_bytes)!==bytes.length||Date.parse(review.locked_before_public_scoring_at)>=Date.parse(v.submitted_at))throw new Error('Target submitted bytes or pre-score lock mismatch');
+        return {model:v.model,ref:v.result.ref,filename:c.filename,sha256:c.sha256,public_auc:Number(v.scoring.public_score),public_delta_vs42:Number(v.scoring.public_score)-.95225,original_promotion_gate_passed:c.original_promotion_gate_passed};
+      });
+      const result={status:'exploratory_submissions_complete',verified_at:new Date().toISOString(),results:acceptance,prior_champion:{round:42,public_auc:.95225},research_only:true};
+      s.target_submission_acceptance=result;fs.writeFileSync(`${artifactDir}/summary.json`,JSON.stringify(s,null,2));
+      const r=JSON.parse(fs.readFileSync(`${artifactDir}/remote.json`));r.finalization=result;fs.writeFileSync(`${artifactDir}/remote.json`,JSON.stringify(r,null,2));
+      state(result.status,result);return;
+    }
+    state('awaiting_target_submission_scores',{refs:ledger.map(v=>v.result?.ref)});
+    await new Promise(resolve=>setTimeout(resolve,15000));
+  }
+  throw new Error('Scoring still pending; follow recorded refs without resubmitting');
+}
+
 async function completeCountBatch(runChild,state) {
   const dir='artifacts/round51',options={smoke:false,version:undefined,completeBatch:false};
   state('auditing_countmatched_full_cv');console.log(runChild('audit-tail'));
@@ -422,7 +684,7 @@ async function completeTailBatch(runChild,state) {
 }
 
 async function watchC1() {
-  if (!['11', '14', '15', '16', '17', '19', '20', '23', '27', '28', '31', '33', '35', '38', '40', '44', '47', '48', '49', '50', '51'].includes(round) || (!['14','23','27','28','31','33','38','40','44','48','49'].includes(round) && smoke) || resume)
+  if (!['11', '14', '15', '16', '17', '19', '20', '23', '27', '28', '31', '33', '35', '38', '40', '44', '47', '48', '49', '50', '51', '52', '53', '54', '55', '56', '57', '58', '59','60','61','62','63'].includes(round) || (!['14','23','27','28','31','33','38','40','44','48','49','52','53','54','55','56','57','58','60','61','62','63'].includes(round) && smoke) || resume)
     throw new Error('Watch the round-11 batch or round-14 resource/full-CV run');
   const manifestPath = `${artifactDir}/remote.json`;
   if (!fs.existsSync(manifestPath)) throw new Error('Launch the batch before monitoring it');
@@ -440,6 +702,7 @@ async function watchC1() {
     const childSmoke = options.smoke ?? smoke;
     const childVersion = Object.hasOwn(options, 'version') ? options.version : version;
     const result = spawnSync(process.execPath, ['kaggle.mjs', command, `--round=${whichRound}`,
+      ...(['53','54','55','56','57','58','60','61','62','63'].includes(whichRound)?[`--split-seed=${options.splitSeed ?? splitSeed}`]:[]),
       ...(childSmoke ? ['--smoke'] : []), ...(childVersion ? [`--version=${childVersion}`] : []),
       ...(options.completeBatch ? ['--complete-batch'] : [])],
       {encoding: 'utf8', windowsHide: true, timeout: options.timeout ?? 300000, maxBuffer: 8 * 1024 * 1024});
@@ -463,6 +726,40 @@ async function watchC1() {
         const summary = JSON.parse(fs.readFileSync(`${artifactDir}/summary.json`, 'utf8'));
         if (smoke) {
           if (summary.status !== 'smoke_complete') throw new Error(`Preflight failed: ${summary.error ?? status}`);
+          if(round==='61'){
+            console.log(runChild('audit-refit-policy'));
+            state('refit_cost_measured');
+            return;
+          }
+          if(newRecipe) {
+            console.log(runChild('audit-new-recipe'));
+            state('resource_probe_complete',{resource_probe:summary.resource_probe});
+            if (!completeBatch || !summary.resource_probe?.gate_passed) return;
+            const fullPath=`artifacts/round${round}/remote.json`;
+            const full=fs.existsSync(fullPath)?JSON.parse(fs.readFileSync(fullPath,'utf8')):null;
+            const sparseReplayRepair=sparseDigits&&full?.monitoring?.phase==='needs_attention'&&
+              full.monitoring.error?.includes('Archived E58 prediction replay')&&
+              full.pipeline_sha256!==summary.code_sha256;
+            if(!full||sparseReplayRepair)
+              console.log(runChild('launch-api',round,{smoke:false,version:undefined}));
+            state('full_recipe_cv_launched');
+            console.log(runChild('watch',round,{smoke:false,version:undefined,completeBatch:true,timeout:6.6*60*60*1000}));
+            state('full_recipe_monitor_finished');
+            return;
+          }
+          if(round==='52') {
+            console.log(runChild('audit-target'));
+            if(!summary.resource_probe?.gate_passed){state('complete_resource_rejection',{submitted:false,resource_probe:summary.resource_probe});return;}
+            state('resource_probe_complete',{resource_probe:summary.resource_probe,submitted:false});
+            if(completeBatch) {
+              if(fs.existsSync('artifacts/round52/remote.json'))throw new Error('Full52 exists; follow its session instead of relaunching');
+              console.log(runChild('launch-api','52',{smoke:false,version:undefined}));
+              state('full_target_cv_launched',{full_manifest:'artifacts/round52/remote.json'});
+              console.log(runChild('watch','52',{smoke:false,version:undefined,completeBatch:true,timeout:6.6*60*60*1000}));
+              state('full_target_monitor_finished');
+            }
+            return;
+          }
           if(round==='31')console.log(runChild('audit-smooth-probe'));
           if(round==='33')console.log(runChild('audit-cleanlab-probe'));
           if(round==='48')console.log(runChild('audit-tail-probe'));
@@ -519,12 +816,24 @@ async function watchC1() {
           if(round==='48'&&completeBatch){await completeCountBatch(runChild,state);return;}
           state('support_cv_complete_pending_independent_audit',{submitted:false,review_file:`${artifactDir}/summary.json`});return;
         }
-        if(['47','49','50','51'].includes(round)&&status==='COMPLETE'&&summary.status==='complete') {
+        if(round==='61'&&status==='COMPLETE'&&summary.status==='complete'){
+          console.log(runChild('audit-refit-policy'));
+          state('refit_comparison_audited');
+          return;
+        }
+        if(newRecipe && status==='COMPLETE' && summary.status==='complete') {
+          console.log(runChild('audit-new-recipe'));
+          state('recipe_cv_audited');
+          if(completeBatch && !confirmation) await completeNewRecipe(runChild,state);
+          return;
+        }
+        if(round==='52'&&!smoke&&status==='COMPLETE'&&summary.status==='complete'&&completeBatch){await completeTargetBatch(runChild,state);return;}
+        if(['47','49','50','51','52','53','54','55','56','57','58','59','60','61','62','63'].includes(round)&&status==='COMPLETE'&&summary.status==='complete') {
           state('missing_family_complete_pending_independent_audit',{submitted:false,review_file:`${artifactDir}/summary.json`});return;
         }
         if (summary.status === 'partial' || (['33','35'].includes(round)&&status==='ERROR'&&summary.status!=='complete')) {
           const completed = Object.keys(summary.c1_progress ?? {}).length;
-          if (status === 'ERROR' && /TimeoutError/.test(summary.error ?? '') && completed > 0 && retries < 2) {
+          if (round!=='52' && status === 'ERROR' && /TimeoutError/.test(summary.error ?? '') && completed > 0 && retries < 2) {
             retries++;
             state('resuming_budget_timeout', {completed_folds: completed});
             const result = spawnSync(process.execPath, ['kaggle.mjs', 'launch-api', `--round=${round}`, '--resume'],
@@ -1180,7 +1489,7 @@ function predictionArrayHash(values) {
   return crypto.createHash('sha256').update(Buffer.from(values.buffer,values.byteOffset,values.byteLength)).digest('hex');
 }
 async function reconcileFoundationSources() {
-  if(!['25','29','30','32','34','36','39','41','42','45','47','50','51'].includes(round))throw new Error('Source reconciliation requires a completed incremental ensemble round');
+  if(!['25','29','30','32','34','36','39','41','42','45','47','50','51','59'].includes(round))throw new Error('Source reconciliation requires a completed incremental ensemble round');
   const summaryPath=`${artifactDir}/summary.json`,s=JSON.parse(fs.readFileSync(summaryPath));
   const used=round==='41'?{12:['r12_elastic_verified'],20:['r20_residual_control','r20_distilled']}:{11:['r11_e13_xgb_margin'],12:['r12_elastic_verified'],14:['r14_realmlp'],20:['r20_teacher_elastic','r20_residual_control','r20_distilled']};
   const proofs={};
@@ -1504,6 +1813,514 @@ function auditCleanlabArtifacts(arrays=null) {
   fs.writeFileSync(`${artifactDir}/summary.json`,JSON.stringify(s,null,2));console.log(JSON.stringify(s[key]));return s[key];
 }
 
+function readDecimalSamples(file, ids, selected, fields) {
+  const handle=fs.openSync(file,'r'), buffer=Buffer.alloc(65536), rows=new Map();
+  let pending='', columns, index=0;
+  try {
+    while (rows.size<selected.size) {
+      const n=fs.readSync(handle,buffer,0,buffer.length,null);
+      if(!n)throw new Error('Missing sampled decimal rows');
+      const lines=(pending+buffer.toString('ascii',0,n)).split('\n');
+      pending=lines.pop();
+      for(const line of lines){
+        if(!columns){
+          const names=line.trimEnd().split(',');
+          columns=['id',...fields].map(name=>names.indexOf(name));
+          if(columns.some(i=>i<0))throw new Error('Missing decimal fields');
+          continue;
+        }
+        if(selected.has(index)){
+          const values=line.trimEnd().split(',');
+          const decimals=columns.slice(1).map(i=>values[i]);
+          if(BigInt(values[columns[0]])!==BigInt(ids[index])||
+             decimals.some(v=>!/^[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?$/.test(v)))
+            throw new Error('Decimal sample alignment or spelling differs');
+          rows.set(index,decimals);
+        }
+        index++;
+        if(rows.size===selected.size)break;
+      }
+    }
+  } finally { fs.closeSync(handle); }
+  return rows;
+}
+
+function murmurDecimalToken(text) {
+  const bytes=Buffer.from(text,'ascii');
+  const rotate=(v,n)=>(v<<n)|(v>>>(32-n));
+  const mix=v=>Math.imul(rotate(Math.imul(v,0xcc9e2d51),15),0x1b873593);
+  let hash=0, offset=0, tail=0;
+  for(;offset+4<=bytes.length;offset+=4)
+    hash=(Math.imul(rotate(hash^mix(bytes.readUInt32LE(offset)),13),5)+0xe6546b64)|0;
+  for(let i=offset;i<bytes.length;i++)tail|=bytes[i]<<(8*(i-offset));
+  hash^=mix(tail)^bytes.length;
+  hash=Math.imul(hash^(hash>>>16),0x85ebca6b);
+  hash=Math.imul(hash^(hash>>>13),0xc2b2ae35);
+  return hash^(hash>>>16);
+}
+
+function replayDecimalCorrection(values, coefficient) {
+  let tokens=0, correction=0;
+  for(let field=0;field<values.length;field++){
+    const value=values[field], dot=value.indexOf('.');
+    const point=dot<0?value.length:dot;
+    for(let start=0;start<value.length-1;start++)
+      for(const width of [2,3]){
+        if(start+width>value.length)continue;
+        const hash=murmurDecimalToken(`${field}:${start-point}:${value.slice(start,start+width)}`);
+        correction+=(hash<0?-1:1)*coefficient[Math.abs(hash)%coefficient.length];
+        if(++tokens===96)return correction;
+      }
+  }
+  return correction;
+}
+
+function auditRefitPolicy() {
+  if(round!=='61')throw new Error('Refit policy data belongs to round 61');
+  const summary=JSON.parse(fs.readFileSync(`${artifactDir}/summary.json`,'utf8'));
+  const manifest=JSON.parse(fs.readFileSync(`${artifactDir}/remote.json`,'utf8'));
+  const proof=crypto.createHash('sha256').update(manifest.pipelineSource.replace(/\r\n?/g,'\n')
+    .split('"""Kaggle cumulative modeling:').slice(1).join('"""Kaggle cumulative modeling:')).digest('hex');
+  const candidate=readPredictionArchive(`${artifactDir}/predictions.npz`);
+  const reference=readPredictionArchive(confirmation
+    ? 'artifacts/round53/confirmation/predictions.npz'
+    : 'artifacts/round42/predictions.npz');
+  if(summary.code_sha256!==proof||manifest.pipeline_sha256!==proof||
+     summary.status!==(smoke?'smoke_complete':'complete')||summary.split_seed!==Number(splitSeed)||
+     summary.refit_policy.cost_probe!==smoke||
+     !summary.distillation_api_probe.device.startsWith('cuda'))
+    throw new Error('Refit policy source, status or execution differs');
+  for(const key of ['train_id','test_id','fold','target'])
+    if(candidate[key].length!==reference[key].length||!candidate[key].every((v,i)=>v===reference[key][i]))
+      throw new Error(`Refit policy alignment failed for ${key}`);
+  const folds=Array.from({length:5},()=>[]);
+  candidate.fold.forEach((f,i)=>folds[f].push(i));
+  const progress=summary.c1_progress;
+  if(Object.keys(progress).length!==(smoke?2:30))throw new Error('Incomplete refit policy fits');
+  const oof={refit:new Float32Array(candidate.target.length),bagged:new Float32Array(candidate.target.length)};
+  for(const f of smoke?[0]:[0,1,2,3,4]){
+    const ids=folds[f], nfit=candidate.target.length-ids.length;
+    const bags=smoke?[0]:[0,1,2,3,4];
+    for(const b of [-1,...bags]){
+      const key=`${f}_${b}`, p=progress[key], expected=b<0?nfit:nfit-Math.floor(nfit/5)-(b<nfit%5?1:0);
+      const inner=candidate[`inner_index_f${key}`], pred=candidate[`r61_distilled_foldval_f${key}`];
+      if(p.fit_rows!==expected||p.validation_rows!==ids.length||p.features!==909||p.rounds<1||p.rounds>1500||
+         inner.length!==Math.ceil(.15*expected)||new Set(inner).size!==inner.length||
+         !inner.every(i=>i>=0&&i<candidate.fold.length&&candidate.fold[Number(i)]!==f)||
+         pred.length!==ids.length||!pred.every(v=>Number.isFinite(v)&&v>=0&&v<=1)||
+         !['probe','refit'].every(stage=>p.teacher_certificates[stage].max_kkt_residual<1e-6))
+        throw new Error(`Refit policy fit proof differs for ${key}`);
+    }
+    if(!smoke)ids.forEach((id,i)=>{
+      oof.refit[id]=candidate[`r61_distilled_foldval_f${f}_-1`][i];
+      oof.bagged[id]=bags.reduce((x,b)=>Math.fround(x+candidate[`r61_distilled_foldval_f${f}_${b}`][i]),0)/5;
+    });
+  }
+  const result={source_sha256:proof, split_seed:Number(splitSeed), fits:Object.keys(progress).length};
+  if(smoke){
+    const projection=summary.resource_probe.projected_seconds;
+    const fitting=1.3*5*(progress['0_-1'].seconds+5*progress['0_0'].seconds);
+    if(!(fitting>0&&projection>=fitting))throw new Error('Refit cost projection differs');
+    result.projected_seconds=projection;
+    result.fits_session=projection<42500;
+  } else {
+    for(const policy of ['refit','bagged']){
+      if(!candidate[`r61_${policy}_oof`].every((v,i)=>Math.abs(v-oof[policy][i])<1e-7))
+        throw new Error('Refit policy pooled vector differs');
+      result[policy]={auc:rocAuc(candidate.target,candidate[`r61_${policy}_oof`]),
+        folds:folds.map(ids=>rocAuc(candidate.target,candidate[`r61_${policy}_oof`],ids))};
+    }
+    result.delta=result.refit.auc-result.bagged.auc;
+    result.fold_wins=result.refit.folds.filter((v,i)=>v>result.bagged.folds[i]).length;
+  }
+  if(!smoke&&!confirmation){
+    const config=JSON.parse(fs.readFileSync('artifacts/round42/summary.json','utf8')).details.r42_rank_mild.config;
+    const member=config.inputs.indexOf('r20_distilled');
+    const previous=readPredictionArchive('artifacts/round20/predictions.npz').r20_distilled_oof;
+    const champion=reference.r42_rank_mild_oof;
+    const rankLogit=values=>{
+      const sorted=values.slice().sort();
+      return Float64Array.from(values,v=>{
+        const p=Math.max(1e-6,Math.min(1-1e-6,(rankFraction(sorted,v)*values.length+.5)/(values.length+1)));
+        return Math.log(p/(1-p));
+      });
+    };
+    if(member<0||config.fold_models.some((m,i)=>m.fold!==i)||
+       !champion.every(v=>v>0&&v<1)||previous.length!==champion.length)
+      throw new Error('Frozen stack contribution cannot be reconstructed');
+    const oldRanks=rankLogit(previous);
+    const slopes=config.fold_models.map(m=>m.coefficients[member]*m.feature_multipliers[member]/m.scaler_scale[member]);
+    const originalAuc=rocAuc(candidate.target,champion);
+    const baseFold=folds.map(ids=>rocAuc(candidate.target,champion,ids));
+    result.frozen_stack={baseline_auc:originalAuc};
+    for(const policy of ['refit','bagged']){
+      const ranks=rankLogit(candidate[`r61_${policy}_oof`]);
+      const replacement=Float64Array.from(champion,(v,i)=>
+        Math.log(v/(1-v))+slopes[candidate.fold[i]]*(ranks[i]-oldRanks[i]));
+      const auc=rocAuc(candidate.target,replacement);
+      const foldDeltas=folds.map((ids,f)=>rocAuc(candidate.target,replacement,ids)-baseFold[f]);
+      result.frozen_stack[policy]={auc,gain:auc-originalAuc,fold_deltas:foldDeltas,
+        fold_wins:foldDeltas.filter(v=>v>0).length};
+    }
+    const {refit,bagged}=result.frozen_stack;
+    result.frozen_stack.primary_pass=result.delta>0&&refit.auc>bagged.auc&&
+      refit.gain>=.00005&&refit.fold_wins>=4;
+  }
+  fs.writeFileSync(`${artifactDir}/policy_audit.json`,JSON.stringify(result,null,2));
+  console.log(JSON.stringify(result));
+}
+
+function auditNewRecipe() {
+  if (!newRecipe) throw new Error('Expected a cumulative recipe round');
+  const load = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const summary = load(`${artifactDir}/summary.json`);
+  const manifest = load(`${artifactDir}/remote.json`);
+  const canonical = load('artifacts/round52/summary.json');
+  const sha = crypto.createHash('sha256').update(manifest.pipelineSource.replace(/\r\n?/g, '\n')
+    .split('"""Kaggle cumulative modeling:').slice(1).join('"""Kaggle cumulative modeling:')).digest('hex');
+  if (sha !== manifest.pipeline_sha256 || sha !== summary.code_sha256 ||
+      JSON.stringify(summary.fingerprints) !== JSON.stringify(canonical.fingerprints) ||
+      summary.round !== Number(round) || summary.split_seed !== Number(splitSeed))
+    throw new Error('New recipe source, dataset, or split differs');
+  const names = countTree ? ['excess_risk','raw_tree','count_tree'] : replayE58 ? ['excess_risk',recipeKind] : pairedRecipe ? ['interaction_te', recipeKind] : densityRecipe ? ['density_diagonal', recipeKind] : [recipeKind];
+  if (densityRecipe) {
+    const c=summary.density_config;
+    if(c.projection_width!==64||c.raw_basis_width!==13||c.projection_seed!==20261103||c.shrinkage!==.9||
+       c.diagonal_control!==1||c.variance_floor!==1e-6||c.semantic_features!==909||c.blend_weight!==.1||c.threads!==4)
+      throw new Error('Gaussian density recipe differs');
+  }
+  const extraColumns = kind => 458 + (kind==='excess_risk' ? 8 : kind==='source_frequency' ? 6 : 0);
+  let ratioWidths;
+  if (frequencyRecipe) {
+    const c=summary.interaction_target_config;
+    if (c.source_frequency_columns!==6 || c.group_columns.join()!=='merchant_category,channel' ||
+        c.amount_edges.join()!=='10,25,50,100,250' || c.distance_edges.join()!=='1,5,20,100' ||
+        c.source_min!==20 || c.synthetic_min!==100 || c.prior_count!==50 || c.clip!==2)
+      throw new Error('Source frequency recipe differs from the plan');
+    if(cpuFrequency&&(c.solver_backend!=='cpu'||c.solver_threads!==4))
+      throw new Error('CPU source frequency solver differs');
+    const groups=summary.source_frequency_categories;
+    if (groups.length!==2 || groups.some(a=>!a.length||a.length!==new Set(a).size))
+      throw new Error('Missing source categories');
+    ratioWidths=[6,6,5,5,4,4].map((w,i)=>w*(groups[i%2].length+1));
+  }
+  if (round === '53' && summary.interaction_target_config?.residual_columns !== 8 ||
+      round === '54' && summary.digit_config?.cumulative_columns !== 1527)
+    throw new Error('Wrong cumulative feature configuration');
+  if (round==='54' && smoke && manifest.superseded_preflight &&
+      (summary.digit_config.cached_query_base!==true || summary.digit_config.bounded_training_matrix!==true ||
+       summary.digit_query_equivalence?.rows!==32 || summary.digit_query_equivalence?.maps!==5 ||
+       summary.digit_query_equivalence?.exact!==true))
+    throw new Error('Optimized digit query failed exact feature replay');
+  const z = readPredictionArchive(`${artifactDir}/predictions.npz`);
+  const base = readPredictionArchive('artifacts/round42/predictions.npz');
+  for (const k of ['train_id', 'test_id', 'target', ...(splitSeed === '42' ? ['fold'] : [])])
+    if (!z[k] || z[k].length !== base[k].length || !z[k].every((v,i)=>v===base[k][i]))
+      throw new Error(`New recipe alignment failed on ${k}`);
+  const hash = crypto.createHash('sha256').update(Buffer.from(z.fold)).digest('hex');
+  if (hash !== summary.fold_sha256) throw new Error('Fold fingerprint differs');
+  const finite = (a,n) => a?.length===n && a.every(v=>Number.isFinite(v)&&v>=0&&v<=1);
+  const parentPath = `artifacts/round53${confirmation?'/confirmation':''}/predictions.npz`;
+  const parent = replayE58 ? readPredictionArchive(parentPath) : null;
+  if (replayE58 && (summary.interaction_target_config.parent_archive_sha256 !==
+      crypto.createHash('sha256').update(fs.readFileSync(parentPath)).digest('hex') ||
+      !z.fold.every((f,i)=>f===parent.fold[i]))) throw new Error('E64 parent identity differs');
+  const points = {};
+  if (summary.status !== (smoke?'smoke_complete':'complete') ||
+      Object.keys(summary.c1_progress).length !== (smoke?1:5)) throw new Error('Incomplete experiment');
+  const folds = Array.from({length:5},()=>[]);
+  z.fold.forEach((f,i)=>folds[f].push(i));
+  const activeFolds=smoke?(replayE58&&summary.source_device_replay?[1]:[0]):[0,1,2,3,4];
+  const sparseReplay = sparseDigits ? (() => {
+    const fields=['amount_usd','account_balance_usd','hours_since_last_txn','distance_from_home_km',
+                  'velocity_score','merchant_risk_score'];
+    const config=summary.interaction_target_config;
+    if(config.fields.join()!==fields.join()||config.hash_bins!==2**17||config.ridge!==.001||
+       config.token_cap!==96||config.gram_sizes.join()!=='2,3')throw new Error('E64 hashing policy differs');
+    const p=summary.source_pca_replay;
+    if(p.anchor_rows!==32||p.heldout_rows!==160||
+       !(p.archived_axis_error<=5e-4&&p.maximum_standardized_error<=2e-6))
+      throw new Error('E64 source PCA replay certificate differs');
+    const trainRows=new Set(activeFolds.flatMap(f=>folds[f].slice(0,32)));
+    const testRows=new Set(Array.from({length:32},(_,i)=>i));
+    return {foldval:readDecimalSamples('data/train.csv',z.train_id,trainRows,fields),
+            foldtest:readDecimalSamples('data/test.csv',z.test_id,testRows,fields)};
+  })() : null;
+  let maximumCorrectionReplayError=0;
+  for (const kind of names) {
+    const name = `r${round}_${kind}`;
+    for (const f of activeFolds) {
+      const progress=summary.c1_progress[f];
+      const fitRows=smoke&&!replayE58?90000:z.target.length-folds[f].length;
+      if (progress.fit_rows!==fitRows||progress.device!==((densityRecipe||cpuFrequency||replayE58)?'cpu':'cuda:0')) throw new Error('Incorrect fit partition');
+      if (replayE58) {
+        const correction=z[`r${round}_correction_f${f}`];
+        const device=summary.source_device_replay?.[f];
+        if(summary.source_device_replay&&(!device||device.features!==8||device.devices!==8||
+           device.recovered_from_fit_mean!=='Smart Watch'||device.anchor_rows!==32||
+           device.heldout_rows!==32||!(device.maximum_standardized_error<=2e-6)))
+          throw new Error('E64 device summary replay certificate differs');
+        if (countTree) {
+          for (const [tree,columns] of [['raw_tree',24],['count_tree',37]]) {
+            const fit=progress.models[tree];
+            if(fit?.columns!==columns || fit.iterations!==500 || !(fit.max_leaves>=1 && fit.max_leaves<=4))
+              throw new Error('E74 shallow tree fit differs');
+          }
+        } else if(progress.models[recipeKind].gradient_max>=1e-6||correction.length!==(denseCorrectionWidth || 2**17)||
+           !correction.every(Number.isFinite)) throw new Error('E64 correction certificate differs');
+      } else if (pairedRecipe) {
+        const m=progress.models[kind];
+        if (m.backend!==(cpuFrequency?'cpu':'cupy')||m.old_columns!==1069||m.new_columns!==extraColumns(kind)||!(m.max_kkt_residual<1e-5))
+          throw new Error('Unexpected paired model fit');
+      } else if (densityRecipe) {
+        if(progress.features!==909||progress.columns<14||progress.columns>77||
+           progress.labels.length!==2||progress.labels.some(v=>!Number.isInteger(v)||v<=0)||
+           progress.labels[0]+progress.labels[1]!==fitRows)
+          throw new Error('Wrong Gaussian density design or training partition');
+        if(!smoke && progress.labels[1]!==z.target.reduce((n,label,i)=>n+(z.fold[i]!==f?label:0),0))
+          throw new Error('Wrong Gaussian class counts');
+      } else if (progress.inner_fit_rows+progress.inner_stop_rows!==fitRows||
+        progress.inner_stop_rows!==Math.ceil(.15*fitRows)||
+        progress.inner_auc.length!==(smoke?2:12)||progress.inner_auc.some(v=>!Number.isFinite(v))||
+        progress.chosen_epochs!==progress.inner_auc.indexOf(Math.max(...progress.inner_auc))+1) {
+        throw new Error('Digit CNN epoch or inner partition differs');
+      }
+      for (const [label,n] of [['foldval',folds[f].length],['foldtest',z.test_id.length]]) {
+        const p=z[`${name}_${label}_f${f}`];
+        if (!finite(p,smoke?5000:n)) throw new Error('Invalid fold probabilities');
+        if (replayE58) {
+          const r=parent[`r53_excess_risk_${label}_f${f}`];
+          const delta=countTree ? (kind==='excess_risk'?new Float64Array(32):z[`r${round}_delta_f${f}_${label}_${kind}`]) : z[`r${round}_delta_f${f}_${label}`];
+          const key=`r53_state_f${f}_excess_risk_`;
+          const coef=parent[key+'coef'], bias=parent[key+'bias'][0];
+          const replay=new Float64Array(32);
+          if(kind===recipeKind && !countTree){
+            const correction=z[`r${round}_correction_f${f}`];
+            const design=denseCorrectionWidth?z[`r${round}_extra_f${f}_${label}`]:null;
+            if(denseCorrectionWidth && (design?.length!==32*denseCorrectionWidth || !design.every(Number.isFinite)))throw new Error('Atypicality replay block differs');
+            for(let i=0;i<32;i++){
+              const index=label==='foldval'?folds[f][i]:i;
+              const expected=denseCorrectionWidth ? correction.reduce((v,c,j)=>v+c*design[denseCorrectionWidth*i+j],0) :
+                replayDecimalCorrection(sparseReplay[label].get(index),correction);
+              maximumCorrectionReplayError=Math.max(maximumCorrectionReplayError,Math.abs(delta[i]-expected));
+            }
+            if(!(maximumCorrectionReplayError<=1e-10))throw new Error('E64 raw decimal correction replay differs');
+          }
+          for(let m=0;m<5;m++) {
+            const matrix=z[`r${round}_audit_f${f}_${label}_${kind}_map${m}`];
+            if(matrix.length!==32*coef.length)throw new Error('E64 sample shape differs');
+            for(let i=0;i<32;i++){
+              let margin=bias+(countTree||kind===recipeKind?delta[i]:0);
+              for(let c=0;c<coef.length;c++)margin+=matrix[i*coef.length+c]*coef[c];
+              replay[i]+=.2*sigmoid(margin);
+            }
+          }
+          if(delta.length!==32||!delta.every(Number.isFinite)||replay.some((v,i)=>Math.abs(v-p[i])>1e-6)||
+             (kind==='excess_risk' && (!p.every((v,i)=>v===r[i])||!(progress.queries[label].control_error<=1e-6))))
+            throw new Error('E64 probability replay differs');
+        }
+        if (densityRecipe) {
+          const d=progress.columns, stride=d+d*d+1;
+          const state=z[`${name}_state_f${f}`], x=z[`r56_audit_f${f}_${label}`];
+          const prior=Math.log(progress.labels[1]/progress.labels[0]);
+          if(state.length!==2*stride+1||!state.every(Number.isFinite)||x.length!==32*d||!x.every(Number.isFinite)||
+             Math.abs(state[2*stride]-prior)>1e-12)
+            throw new Error('Wrong projected audit state');
+          for(let i=0;i<32;i++){
+            let score=prior;
+            for(let labelIndex=0;labelIndex<2;labelIndex++){
+              const offset=labelIndex*stride;
+              let q=0;
+              for(let j=0;j<d;j++){
+                const a=x[i*d+j]-state[offset+j];
+                for(let k=0;k<d;k++){
+                  const value=state[offset+d+j*d+k];
+                  if(kind==='density_diagonal' && j!==k && Math.abs(value)>1e-12)
+                    throw new Error('Diagonal Gaussian precision contains covariance');
+                  q+=a*value*(x[i*d+k]-state[offset+k]);
+                }
+              }
+              score+=(labelIndex===0?.5:-.5)*(q+state[offset+stride-1]);
+            }
+            if(Math.abs(sigmoid(score)-p[i])>1e-6)throw new Error('Gaussian probability replay differs');
+          }
+        }
+        if (pairedRecipe) {
+          const coef=z[`r${round}_state_f${f}_${kind}_coef`], bias=z[`r${round}_state_f${f}_${kind}_bias`][0];
+          if (coef.length!==1069+extraColumns(kind)||!coef.every(Number.isFinite)) throw new Error('Invalid GLM coefficients');
+          const replay = new Float64Array(32);
+          for(let j=0;j<5;j++) {
+            const matrix=z[`r${round}_audit_f${f}_${label}_${kind}_map${j}`];
+            if(matrix.length!==32*coef.length)throw new Error('Invalid audit matrix');
+            if (kind==='source_frequency') {
+              const keys=z[`r${round}_audit_f${f}_${label}_ratio_keys`], flat=z[`r${round}_state_f${f}_ratio_maps`];
+              const mean=z[`r${round}_state_f${f}_ratio_mean`], scale=z[`r${round}_state_f${f}_ratio_scale`];
+              const perMap=ratioWidths.reduce((sum,width)=>sum+width,0);
+              if(keys.length!==192||flat.length!==5*perMap||mean.length!==6||scale.length!==6||
+                 !flat.every(v=>Number.isFinite(v)&&Math.abs(v)<=2)||!mean.every(Number.isFinite)||
+                 !scale.every(v=>Number.isFinite(v)&&v>0)) throw new Error('Source frequency map shape or value differs');
+              for(let i=0;i<32;i++){
+                let offset=j*perMap;
+                for(let c=0;c<6;c++) {
+                  const k=Number(keys[i*6+c]);
+                  if(k<0||k>=ratioWidths[c])throw new Error('Source frequency key outside table');
+                  const actual=matrix[(i+1)*coef.length-6+c];
+                  if(Math.abs(actual-(Math.fround(flat[offset+k])-mean[c])/scale[c])>1e-5)
+                    throw new Error('Source frequency map replay differs');
+                  offset+=ratioWidths[c];
+                }
+              }
+            }
+            for(let i=0;i<32;i++) {
+              let margin=bias;
+              for(let c=0;c<coef.length;c++) margin+=matrix[i*coef.length+c]*coef[c];
+              replay[i]+=.2*sigmoid(margin);
+            }
+          }
+          if(replay.some((v,i)=>!Number.isFinite(v)||Math.abs(v-p[i])>1e-6))throw new Error('Coefficient replay mismatch');
+        }
+      }
+    }
+    if (!smoke) {
+      const p=z[name+'_oof'], t=z[name+'_test'];
+      if (!finite(p,z.target.length)||!finite(t,z.test_id.length)) throw new Error('Invalid final probabilities');
+      for (let f=0; f<5; f++)
+        if (!z[`${name}_foldval_f${f}`].every((v,i)=>v===p[folds[f][i]])) throw new Error('OOF assembly differs');
+      const testParts=folds.map((_,f)=>z[`${name}_foldtest_f${f}`]);
+      if (!t.every((v,i)=>Math.abs(v-testParts.reduce((sum,part)=>sum+part[i]/5,0))<2e-7))
+        throw new Error('Test fold average differs');
+      points[kind]={auc:rocAuc(z.target,p),folds:folds.map(ids=>rocAuc(z.target,p,ids))};
+    }
+  }
+  const blend=(x,y)=>Float32Array.from(x,(v,i)=>Math.fround(Math.fround(Math.fround(.9)*v)+Math.fround(Math.fround(.1)*y[i])));
+  if (!smoke&&splitSeed==='42') {
+    const name=`r${round}_${names.at(-1)}`;
+    const candidate=blend(base.r42_rank_mild_oof,z[name+'_oof']);
+    const d=folds.map(ids=>rocAuc(z.target,candidate,ids)-rocAuc(z.target,base.r42_rank_mild_oof,ids));
+    const auc=rocAuc(z.target,candidate);
+    const gain=auc-rocAuc(z.target,base.r42_rank_mild_oof);
+    points.blend={auc,gain,fold_deltas:d,fold_wins:d.filter(v=>v>0).length,primary_pass:gain>=.00005&&d.filter(v=>v>0).length>=4};
+    if(denseCorrectionWidth || countTree) {
+      const champion=base.r42_rank_mild_oof;
+      const sorted=champion.slice().sort();
+      const threshold=sorted[Math.floor(.9*sorted.length)];
+      const negBase=[],negCandidate=[];
+      for(let i=0;i<z.target.length;i++)if(!z.target[i]){
+        negBase.push(champion[i]);negCandidate.push(candidate[i]);
+      }
+      const nb=Float32Array.from(negBase).sort(), nc=Float32Array.from(negCandidate).sort();
+      let allDelta=0, sliceDelta=0, positives=0, sliceRows=0;
+      for(let i=0;i<z.target.length;i++)if(z.target[i]){
+        const delta=rankFraction(nc,candidate[i])-rankFraction(nb,champion[i]);
+        allDelta+=delta;positives++;
+        if(champion[i]<threshold){sliceDelta+=delta;sliceRows++;}
+      }
+      if(Math.abs(allDelta/positives-gain)>1e-10)throw new Error('Atypicality rank diagnostic differs');
+      points.blend.missed_fraud_slice={threshold,positives:sliceRows,positive_total:positives,
+        mean_pair_win_delta:sliceDelta/sliceRows,pooled_auc_contribution:sliceDelta/positives};
+    }
+    if(replayE58){
+      const matched=blend(base.r42_rank_mild_oof,parent.r53_excess_risk_oof);
+      points.blend.gain_vs_e58=auc-rocAuc(z.target,matched);
+      if(denseCorrectionWidth || countTree){
+        const slice=points.blend.missed_fraud_slice;
+        const positive=[],negative=[];
+        z.target.forEach((label,i)=>(label?positive:negative).push(i));
+        const before=Float32Array.from(negative,i=>matched[i]).sort();
+        const after=Float32Array.from(negative,i=>candidate[i]).sort();
+        let total=0, missed=0;
+        for(const i of positive){
+          const delta=rankFraction(after,candidate[i])-rankFraction(before,matched[i]);
+          total+=delta;
+          if(base.r42_rank_mild_oof[i]<slice.threshold)missed+=delta;
+        }
+        if(Math.abs(total/positive.length-points.blend.gain_vs_e58)>1e-10)
+          throw new Error('Matched atypicality rank diagnostic differs');
+        points.blend.missed_fraud_vs_e58={reference:'Matched 10% E58 blend',frauds:slice.positives,
+          total_frauds:positive.length,mean_pair_win_delta:missed/slice.positives,
+          pooled_auc_contribution:missed/positive.length,
+          remaining_fraud_contribution:(total-missed)/positive.length,global_gain:total/positive.length};
+        if (fourier || countTree) {
+          const againstChampion = pairedAucPlacement(base.r42_rank_mild_oof, candidate, positive, negative);
+          const againstE58 = pairedAucPlacement(matched, candidate, positive, negative);
+          if (Math.abs(againstChampion.delta-gain)>1e-10 ||
+              Math.abs(againstE58.delta-points.blend.gain_vs_e58)>1e-10)
+            throw new Error('Independent Fourier paired AUC delta differs');
+          points.blend.paired_fixed_prediction_ci95 = againstChampion.interval;
+          points.blend.paired_fixed_prediction_ci95_vs_e58 = againstE58.interval;
+        }
+      }
+      points.blend.primary_pass &&= points.blend.gain_vs_e58>0 && points[recipeKind].auc>points.excess_risk.auc;
+      if(countTree) {
+        const rawTree=blend(base.r42_rank_mild_oof,z.r63_raw_tree_oof);
+        points.blend.gain_vs_raw_tree=auc-rocAuc(z.target,rawTree);
+        points.blend.primary_pass &&= points.blend.gain_vs_raw_tree>0 && points.count_tree.auc>points.raw_tree.auc;
+      }
+    }
+    if(densityRecipe){
+      points.blend.gain_vs_diagonal=auc-rocAuc(z.target,blend(base.r42_rank_mild_oof,z.r56_density_diagonal_oof));
+      points.blend.primary_pass &&= points.blend.gain_vs_diagonal>0;
+    }
+    if(pairedRecipe){
+      const r52=readPredictionArchive('artifacts/round52/predictions.npz');
+      points[recipeKind].control_replay_auc_delta=points.interaction_te.auc-rocAuc(z.target,r52.r52_interaction_te_oof);
+      if(Math.abs(points[recipeKind].control_replay_auc_delta)>1e-6)throw new Error('Archived E56 control replay differs');
+      points.blend.gain_vs_e56=auc-rocAuc(z.target,blend(base.r42_rank_mild_oof,r52.r52_interaction_te_oof));
+      if(frequencyRecipe) points.blend.primary_pass &&= points.blend.gain_vs_e56>0 &&
+        points.source_frequency.auc>points.interaction_te.auc;
+    }
+  }
+  if (frequencyRecipe && smoke) {
+    const p=summary.resource_probe, f=summary.c1_progress[0];
+    const width=1069+extraColumns(recipeKind);
+    const fitRows=z.target.length-folds[0].length;
+    const queryRows=folds[0].length+z.test_id.length;
+    const seconds=(cpuFrequency?p.setup_seconds:0)+300+1.5*5*(f.fit_seconds*fitRows/90000+f.query_seconds*queryRows/10000);
+    const host=p.baseline_rss+1.3*Math.max(0,p.peak_rss-p.baseline_rss)*fitRows/90000;
+    const core=1.3*8*fitRows*(width+5);
+    const deviceMeasurements = cpuFrequency ? p.setup_seconds>=0 :
+      p.gpu_total_bytes>0 && Math.abs(p.gpu_core_projection-core)<1e-5;
+    const devicePass = cpuFrequency || core<=.8*p.gpu_total_bytes;
+    if (p.fit_rows!==90000||p.query_rows!==10000||!(f.fit_seconds>0&&f.query_seconds>0)||
+        ![[p.full_seconds_projection,seconds],[p.host_projection,host]]
+          .every(([reported,expected])=>expected>0&&Math.abs(reported-expected)<1e-5)||
+        !(p.baseline_rss>0&&p.peak_rss>=p.baseline_rss&&p.host_limit>0&&deviceMeasurements)||
+        p.gate_passed!==(seconds<=10800&&host<=.8*p.host_limit&&devicePass))
+      throw new Error('E61 resource replay differs');
+  }
+  if (densityRecipe && smoke) {
+    const p=summary.resource_probe, f=summary.c1_progress[0];
+    const n=z.target.length-folds[0].length, queryRows=folds[0].length+z.test_id.length;
+    const projected=p.setup_seconds+300+1.3*5*(f.fit_seconds*n/90000+f.query_seconds*queryRows/10000);
+    const host=p.baseline_rss+1.3*Math.max(0,p.peak_rss-p.baseline_rss)*n/90000;
+    if(!(p.setup_seconds>=0&&f.fit_seconds>0&&f.query_seconds>0&&p.host_limit>0&&p.peak_rss>=p.baseline_rss)||
+       Math.abs(projected-p.full_seconds_projection)>1e-6||Math.abs(host-p.host_projection)>1e-5||
+       p.gate_passed!==(projected<=3600&&host<=.8*p.host_limit))
+      throw new Error('Gaussian CPU resource calculation differs');
+  }
+  if(replayE58&&smoke){
+    const p=summary.resource_probe,f=summary.c1_progress[activeFolds[0]];
+    const seconds=p.setup_seconds+300+1.3*5*(f.fit_seconds+f.query_seconds*439976/10000);
+    if (p.fit_rows!==559968||p.query_rows!==10000||Math.abs(seconds-p.full_seconds_projection)>1e-6||
+        p.host_projection!==p.peak_rss||p.gate_passed!==(seconds<=10800&&p.peak_rss<=.8*p.host_limit))
+      throw new Error('E64 resource projection differs');
+  }
+  const audit={round,seed:Number(splitSeed),source_sha256:sha,points,resource_probe:summary.resource_probe,
+    ...(replayE58?{sampled_correction_replay_max_error:maximumCorrectionReplayError}:{})};
+  fs.writeFileSync(`${artifactDir}/recipe_audit.json`,JSON.stringify(audit,null,2));
+  console.log(JSON.stringify(audit));
+  return audit;
+}
+
+function auditTarget(prepare=false) {
+  if(round!=='52'||prepare&&smoke)throw new Error('Target-encoding review requires round52');
+  const script="import ast,pathlib\nf=next(n for n in ast.parse(pathlib.Path('model.py').read_text(encoding='utf8')).body if getattr(n,'name',None)=='audit_target_artifacts')\nns={};exec(compile(ast.Module(body=[f],type_ignores=[]),'audit_target','exec'),ns)\nns['audit_target_artifacts']("+(smoke?'True':'False')+","+(prepare?'True':'False')+")\n";
+  const result=spawnSync(path.join(os.tmpdir(),'fraud-python-syntax','python.exe'),['-'],{input:script,encoding:'utf8',windowsHide:true,timeout:240000,maxBuffer:2*1024*1024,env:{...process.env,OMP_NUM_THREADS:'2',OPENBLAS_NUM_THREADS:'2',MKL_NUM_THREADS:'2'}});
+  if(result.status!==0)throw new Error('Target-encoding audit failed: '+String(result.stderr||result.stdout).slice(-2500));
+  console.log(result.stdout);candidates=fs.existsSync(`${artifactDir}/candidates.json`)?JSON.parse(fs.readFileSync(`${artifactDir}/candidates.json`)):[];
+  return JSON.parse(fs.readFileSync(`${artifactDir}/summary.json`)).target_audit;
+}
+
 function auditTailArtifacts(review=false,prepare=false) {
   if(!['44','48'].includes(round)||(smoke||round==='48')&&review)throw new Error('Token-tail audit requires round44/48; existing blend review applies only to full44');
   const script="import ast,pathlib\nnames=['audit_token_tail_artifacts','review_token_tail_candidates']\nnodes=[n for n in ast.parse(pathlib.Path('model.py').read_text(encoding='utf8')).body if getattr(n,'name',None) in names]\nns={};exec(compile(ast.Module(body=nodes,type_ignores=[]),'audit_token_tail','exec'),ns)\n"+(review?"ns['review_token_tail_candidates']("+(prepare?'True':'False')+")\n":"ns['audit_token_tail_artifacts']("+(smoke?'True':'False')+","+round+")\n");
@@ -1515,9 +2332,9 @@ function auditTailArtifacts(review=false,prepare=false) {
 }
 
 function auditMultisource(prepare=false) {
-  if(!['42','47','50','51'].includes(round)||smoke)throw new Error('Multisource audit requires full round42 or47');
+  if(!['42','47','50','51','59'].includes(round)||smoke)throw new Error('Multisource audit requires full round42 or47');
   const s=JSON.parse(fs.readFileSync(`${artifactDir}/summary.json`));
-  loadVerifiedEnsembleSources(s,readPredictionArchive(`${artifactDir}/predictions.npz`),[10,11,12,14,20,21,22,37,...(['47','50','51'].includes(round)?[42]:[]),...(['50','51'].includes(round)?[47]:[]),...(round==='51'?[48,50]:[])]);
+  loadVerifiedEnsembleSources(s,readPredictionArchive(`${artifactDir}/predictions.npz`),[10,11,12,14,20,21,22,37,...(['47','50','51','59'].includes(round)?[42]:[]),...(['50','51'].includes(round)?[47]:[]),...(round==='51'?[48,50]:[])]);
   const script="import ast,pathlib\nf=next(n for n in ast.parse(pathlib.Path('model.py').read_text(encoding='utf8')).body if getattr(n,'name',None)=='audit_multisource_artifacts')\nns={};exec(compile(ast.Module(body=[f],type_ignores=[]),'audit_multisource','exec'),ns)\nns['audit_multisource_artifacts']("+(prepare?'True':'False')+","+round+")\n";
   const result=spawnSync(path.join(os.tmpdir(),'fraud-python-syntax','python.exe'),['-'],{input:script,encoding:'utf8',windowsHide:true,timeout:240000,maxBuffer:2*1024*1024,env:{...process.env,OMP_NUM_THREADS:'2',OPENBLAS_NUM_THREADS:'2',MKL_NUM_THREADS:'2'}});
   if(result.status!==0)throw new Error('Multisource audit failed: '+String(result.stderr||result.stdout).slice(-2500));
@@ -1662,21 +2479,8 @@ async function diagnoseEnsemble() {
   if(!selected)throw new Error('Unknown diagnostic candidate');
   const a=readPredictionArchive(`${artifactDir}/predictions.npz`),base=a[`r${round}_champion_oof`],candidate=a[selected.model+'_oof'];
   const pos=[],neg=[];for(let i=0;i<a.target.length;i++)(a.target[i]?pos:neg).push(i);
-  const pb=Float64Array.from(pos,i=>base[i]).sort(),pc=Float64Array.from(pos,i=>candidate[i]).sort();
-  const nb=Float64Array.from(neg,i=>base[i]).sort(),nc=Float64Array.from(neg,i=>candidate[i]).sort();
-  function rankFraction(sorted,value) {
-    let lo=0,hi=sorted.length;
-    while(lo<hi){const m=(lo+hi)>>>1;if(sorted[m]<value)lo=m+1;else hi=m;}
-    const lower=lo;hi=sorted.length;
-    while(lo<hi){const m=(lo+hi)>>>1;if(sorted[m]<=value)lo=m+1;else hi=m;}
-    return (lower+lo)/(2*sorted.length);
-  }
-  const dp=Float64Array.from(pos,i=>rankFraction(nc,candidate[i])-rankFraction(nb,base[i]));
-  const dn=Float64Array.from(neg,i=>rankFraction(pb,base[i])-rankFraction(pc,candidate[i]));
-  const mean=v=>v.reduce((x,y)=>x+y,0)/v.length;
-  const variance=v=>{const m=mean(v);return v.reduce((sum,x)=>sum+(x-m)**2,0)/(v.length-1);};
-  const delta=mean(dp),se=Math.sqrt(variance(dp)/pos.length+variance(dn)/neg.length);
-  if(Math.abs(delta-selected.gain)>1e-10||Math.abs(mean(dn)-delta)>1e-10)throw new Error('Independent pairwise AUC delta failed');
+  const {dp,delta,se,interval} = pairedAucPlacement(base,candidate,pos,neg);
+  if(Math.abs(delta-selected.gain)>1e-10)throw new Error('Independent pairwise AUC delta failed');
   const byRow=new Float64Array(a.target.length);for(let k=0;k<pos.length;k++)byRow[pos[k]]=dp[k];
   const edges=[0,.001,.01,.05,.2,.5,1.000001],bands=edges.slice(0,-1).map((v,i)=>({lower:v,upper:edges[i+1],positives:0,pair_delta_sum:0}));
   for(const i of pos){const b=bands.find(b=>base[i]>=b.lower&&base[i]<b.upper);b.positives++;b.pair_delta_sum+=byRow[i];}
@@ -1717,7 +2521,7 @@ async function diagnoseEnsemble() {
   const summarize=b=>({...(b.value!==undefined?{value:b.value,rows:b.rows}:{lower:b.lower,upper:b.upper}),positives:b.positives,
     pooled_auc_delta_contribution:b.pair_delta_sum/pos.length,mean_pair_win_delta:b.positives?b.pair_delta_sum/b.positives:null});
   const report={verified_at:new Date().toISOString(),model:selected.model,positives:pos.length,negatives:neg.length,
-    paired_auc_delta:delta,conditional_delong_se:se,conditional_normal_95_interval:[delta-1.96*se,delta+1.96*se],correlations,
+    paired_auc_delta:delta,conditional_delong_se:se,conditional_normal_95_interval:interval,correlations,
     risk_bands:bands.map(summarize),categories:Object.fromEntries(rawColumns.map(c=>[c,[...groups[c].values()].map(summarize)])),
     method:'Tie-aware positive/negative placement differences. Group contributions attribute each positive against all negatives; they are not within-group AUCs.',
     limitation:'Conditional fixed-prediction IID-row approximation; excludes fitting, repeated-CV and model-selection uncertainty. OOF fitting dependencies prevent an unbiased significance claim.'};
@@ -2220,6 +3024,26 @@ function writePredictionArchive(filename, arrays) {
   fs.writeFileSync(filename + '.tmp', Buffer.concat([...chunks, centralBytes, end]));
   fs.renameSync(filename + '.tmp', filename);
 }
+function rankFraction(sorted,value) {
+  let lo=0,hi=sorted.length;
+  while(lo<hi){const m=(lo+hi)>>>1;if(sorted[m]<value)lo=m+1;else hi=m;}
+  const lower=lo;hi=sorted.length;
+  while(lo<hi){const m=(lo+hi)>>>1;if(sorted[m]<=value)lo=m+1;else hi=m;}
+  return (lower+lo)/(2*sorted.length);
+}
+
+function pairedAucPlacement(base, candidate, pos, neg) {
+  const pb=Float64Array.from(pos,i=>base[i]).sort(),pc=Float64Array.from(pos,i=>candidate[i]).sort();
+  const nb=Float64Array.from(neg,i=>base[i]).sort(),nc=Float64Array.from(neg,i=>candidate[i]).sort();
+  const dp=Float64Array.from(pos,i=>rankFraction(nc,candidate[i])-rankFraction(nb,base[i]));
+  const dn=Float64Array.from(neg,i=>rankFraction(pb,base[i])-rankFraction(pc,candidate[i]));
+  const mean=v=>v.reduce((x,y)=>x+y,0)/v.length;
+  const variance=v=>{const m=mean(v);return v.reduce((sum,x)=>sum+(x-m)**2,0)/(v.length-1);};
+  const delta=mean(dp),se=Math.sqrt(variance(dp)/pos.length+variance(dn)/neg.length);
+  if(Math.abs(mean(dn)-delta)>1e-10)throw new Error('Independent pairwise AUC placements differ');
+  return {dp,delta,se,interval:[delta-1.96*se,delta+1.96*se]};
+}
+
 function rocAuc(target, scores, indices) {
   const order = indices ? Array.from(indices) : Array.from({length: target.length}, (_, i) => i);
   order.sort((a, b) => scores[a] - scores[b]);
@@ -2426,7 +3250,7 @@ function auditPredictions() {
       throw new Error('Fold test predictions do not reproduce the base model average');
     console.log(JSON.stringify({meta_holdouts_exclude_outer_folds: true, fold_test_average_reproduced: true}));
   }
-  if (['11', '12', '13', '14', '15', '16', '20', '23', '27', '28', '31', '33', '35', '38', '40', '44', '48'].includes(round)) {
+  if (['11', '12', '13', '14', '15', '16', '20', '23', '27', '28', '31', '33', '35', '38', '40', '44', '48', '52', '53', '54', '55', '56', '57', '58', '59','60','61','62','63'].includes(round)) {
     const control = readPredictionArchive(splitSeed === '42' ? 'artifacts/round10/predictions.npz' : 'artifacts/round2/predictions.npz');
     if (fold.some((v, i) => v !== control.fold[i])) throw new Error('C1/control folds differ');
     for (const name of (round === '35' ? ['r35_negative_pruned','r35_negative_weighted'] : round === '33' ? ['r33_smooth_control','r33_cleanlab_weighted','r33_cleanlab_pruned'] : round === '31' ? ['r31_elastic_control','r31_smooth_l2x1','r31_smooth_l2x10'] : round === '27' ? ['r27_neural_d10','r27_neural_d30'] : round === '28' ? ['r28_distillm'] : round === '12' ? ['r12_elastic_verified'] : round === '13' ? ['r13_elastic_confirmation'] : round === '14' ? ['r14_realmlp'] : round === '15' ? ['r15_elastic_source_teachers'] : round === '16' ? ['r16_elastic_source_confirmation'] : round === '20' ? ['r20_teacher_elastic', 'r20_residual_control', 'r20_distilled'] : round === '23' ? ['r23_tabicl'] : ['r11_e11_glm_boost', 'r11_e12_elastic', 'r11_e13_xgb_margin'])) {
@@ -2696,7 +3520,17 @@ if (command === 'self-check') {
   const result = await rpc('tools/call', input);
   console.log(JSON.stringify(unpack(result), null, 2));
 } else if (command === 'launch' || command === 'launch-api') {
-  if (!['12', '13', '14', '15', '16', '17', '19', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31', '32', '33', '34', '35', '36', '37', '38', '39', '40', '41', '42', '43', '44', '45', '47', '48', '49', '50', '51'].includes(round) && !(round === '11' && smoke)) throw new Error('Launch only the current verified experiment rounds');
+  if (!['12', '13', '14', '15', '16', '17', '19', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31', '32', '33', '34', '35', '36', '37', '38', '39', '40', '41', '42', '43', '44', '45', '47', '48', '49', '50', '51', '52', '53', '54', '55', '56', '57', '58', '59','60','61','62','63'].includes(round) && !(round === '11' && smoke)) throw new Error('Launch only the current verified experiment rounds');
+  if (frequencyRecipe) {
+    const audit=JSON.parse(fs.readFileSync('artifacts/e60_frequency_audit.json','utf8'));
+    const canonical=JSON.parse(fs.readFileSync('artifacts/round52/summary.json','utf8'));
+    const passed=audit.tables.filter(t=>t.folds.length===5 &&
+      t.folds.every(f=>f.coverage>=.8) && t.folds.filter(f=>f.shifted_share>=.1).length>=4);
+    if(audit.status!=='complete'||!audit.passes||passed.length<2||audit.tables.length!==6||
+       audit.fold_sha256!==canonical.fold_sha256||
+       JSON.stringify(audit.fingerprints)!==JSON.stringify(canonical.fingerprints))
+      throw new Error('E60 data and coverage gate required for E61');
+  }
   if (round === '17') requireComparableSourceRecipe();
   const tabiclFrozenSource=round==='23'&&!smoke&&!resume?JSON.parse(fs.readFileSync('artifacts/round23/preflight/remote.json','utf8')).pipelineSource:null;
   const tabiclProbe=round==='23'&&!smoke?requireTabiclProbe(tabiclFrozenSource??remote?.pipelineSource):null;
@@ -2730,24 +3564,35 @@ if (command === 'self-check') {
     const spec=JSON.parse(fs.readFileSync('artifacts/round37/input_sources.json'));
     metaEnvironment+=`os.environ['FRAUD_EXPANSION_SOURCES'] = ${JSON.stringify(JSON.stringify(spec))}\n`;
   }
-  if(['42','47','50','51'].includes(round)) {
+  if(['42','47','50','51','59'].includes(round)) {
     if(fs.existsSync(`${artifactDir}/remote.json`)) {
       const state=await call('get_notebook_session_status',notebook);
       const log=fs.existsSync(`${artifactDir}/model.log`)?fs.readFileSync(`${artifactDir}/model.log`,'utf8'):'';
       const serialization=round==='51'&&state.status==='ERROR'&&log.includes('Object of type bool is not JSON serializable')&&log.includes('ENSEMBLE_COMPLETE r51_tail_count_20')&&fs.existsSync(`${artifactDir}/failed_serialization.json`);
-      if(!serialization&&(['47','50','51'].includes(round)||state.status!=='ERROR'||!['Pinned GPT2 file missing or ambiguous: fold_ids','Pinned multisource file unavailable: fold_ids.npy','CONVERGENCE: RELATIVE REDUCTION OF F <= FACTR*EPSMCH'].some(message=>log.includes(message))))throw new Error('Inspect existing multisource run; no verified duplicate-file setup failure');
+      if(!serialization&&(['47','50','51','59'].includes(round)||state.status!=='ERROR'||!['Pinned GPT2 file missing or ambiguous: fold_ids','Pinned multisource file unavailable: fold_ids.npy','CONVERGENCE: RELATIVE REDUCTION OF F <= FACTR*EPSMCH'].some(message=>log.includes(message))))throw new Error('Inspect existing multisource run; no verified duplicate-file setup failure');
       multisourceRetry=serialization?{version:remote.executionVersion??remote.versionNumber,status:'failed_after_predictions_before_summary',serialization:true,reason:'Serialize numpy.bool_ as Python bool; same frozen model source, inputs, folds, objective and policy',code_sha256:remote.pipeline_sha256,completed_folds:5}:{version:remote.executionVersion??remote.versionNumber,status:'failed_before_model_fitting',reason:log.includes('CONVERGENCE: RELATIVE REDUCTION')?'Nonnegative optimizer stopped on function tolerance before strict KKT. Add constrained Newton/NNLS polish without changing objective, features or tolerance.':'Two byte-identical canonical fold files rejected by a path-count guard; allow identical hash-verified copies.',code_sha256:remote.pipeline_sha256,completed_folds:0};
       if(serialization)metaEnvironment+=`import json as _json, numpy as _np, functools as _functools\ndef _serialize_numpy_bool(value):\n    if isinstance(value, _np.bool_): return bool(value)\n    raise TypeError(type(value).__name__ + ' is not JSON serializable')\n_json.dumps = _functools.partial(_json.dumps, default=_serialize_numpy_bool)\n`;
     }
     if(round==='51')prepareCountInputs();
     const spec=JSON.parse(fs.readFileSync(`${artifactDir}/input_sources.json`)),proof=JSON.parse(fs.readFileSync(`${artifactDir}/input_audit.json`));
+    if(round==='59'&&proof.status==='complete_no_eligible_members')
+      throw new Error('E63 source audit closed: neither published pair qualifies for five-fold evaluation');
     if(spec.phase!=='input_audit_complete_before_stack_scores'||!proof.all_file_hashes_verified||spec.retained_models.length>(round==='51'?13:12)||JSON.stringify(spec.retained_models)!==JSON.stringify(proof.retained))throw new Error('Frozen multisource input audit required');
     if(crypto.createHash('sha256').update(fs.readFileSync(`${artifactDir}/external_inputs.npz`)).digest('hex')!==proof.archive_sha256)throw new Error('Consolidated inputs changed');
     if(round==='47'&&(!proof.stopping_and_inference_review_complete||spec.retained_models.length!==10||spec.retained_models.slice(-2).join(',')!=='gpt2_seed2026,tabpfn100k'))throw new Error('E53 frozen two-family boundary audit required');
     if(round==='50'&&(!proof.tan_parent_audited||spec.retained_models.length!==11||spec.retained_models.at(-1)!=='categorical_tan'))throw new Error('E55 frozen full-source/incremental input audit required');
     if(round==='51'&&(!proof.count_parent_audited||spec.retained_models.length!==13||spec.retained_models.slice(-2).join(',')!=='count_control,count_tail'))throw new Error('E54 frozen full-source/incremental input audit required');
-    const check=spawnSync(process.execPath,['kaggle.mjs',['47','50','51'].includes(round)?'audit-multisource':'audit-expansion',`--round=${round==='51'?50:round==='50'?47:round==='47'?42:37}`],{encoding:'utf8',windowsHide:true,timeout:300000,maxBuffer:2*1024*1024});
-    if(check.status!==0)throw new Error('Accepted parent audit failed: '+String(check.stderr||check.stdout).slice(-1000));
+    if(round==='59'){
+      const parent=JSON.parse(fs.readFileSync('artifacts/round42/summary.json'));
+      const rootSpec=JSON.parse(fs.readFileSync('artifacts/round42/input_sources.json'));
+      if(parent.status!=='complete'||parent.names.length!==30||!parent.multisource_audit||
+         !proof.fold_assembly_verified||!proof.near_copy_passed||
+         JSON.stringify(spec.retained_models.slice(0,8))!==JSON.stringify(rootSpec.retained_models))
+        throw new Error('E63 parent or source audit differs');
+    } else {
+      const check=spawnSync(process.execPath,['kaggle.mjs',['47','50','51','59'].includes(round)?'audit-multisource':'audit-expansion',`--round=${round==='51'?50:round==='50'?47:round==='47'?42:37}`],{encoding:'utf8',windowsHide:true,timeout:300000,maxBuffer:2*1024*1024});
+      if(check.status!==0)throw new Error('Accepted parent audit failed: '+String(check.stderr||check.stdout).slice(-1000));
+    }
     metaEnvironment+=`os.environ['FRAUD_MULTISOURCE_INPUTS'] = ${JSON.stringify(JSON.stringify(spec))}\n`;
   }
   if(round==='39') {
@@ -2888,11 +3733,20 @@ if (command === 'self-check') {
     const status = await call('get_notebook_session_status', notebook);
     if (['RUNNING', 'QUEUED'].includes(status.status) && !supersedePreflight)
       throw new Error('Notebook already active; inspect progress before relaunching');
-    if (supersedePreflight && (!['QUEUED', 'ERROR', 'CANCEL_ACKNOWLEDGED'].includes(status.status) || remote.superseded_preflight ||
-        remote.pipelineSource === fs.readFileSync('model.py', 'utf8')))
-      throw new Error('Superseding requires a changed source, an obsolete non-running preflight, and no previous supersession');
+    if (supersedePreflight) {
+      const changed = remote.pipelineSource.replace(/\r\n?/g, '\n') !== fs.readFileSync('model.py','utf8').replace(/\r\n?/g, '\n');
+      let eligible = ['QUEUED','ERROR','CANCEL_ACKNOWLEDGED'].includes(status.status);
+      if (round==='54') {
+        const audit=JSON.parse(fs.readFileSync(`${artifactDir}/recipe_audit.json`,'utf8'));
+        eligible = status.status==='COMPLETE' && audit.round==='54' && audit.seed===42 &&
+          audit.source_sha256===remote.pipeline_sha256 && audit.resource_probe?.gate_passed===false &&
+          !fs.existsSync('artifacts/round54/remote.json');
+      }
+      if (!eligible || !changed || remote.superseded_preflight)
+        throw new Error('Superseding requires an eligible prior preflight and a changed source');
+    }
   }
-  const titles = {'20': 'Credit Fraud C2 Fold Local Distillation', '19': 'Credit Fraud Train Test Shift Probe', '17': 'Credit Fraud C2 Full Data Refit', '15': 'Credit Fraud C2 Source Teachers', '16': 'Credit Fraud C2 Source Confirmation', '14': 'Credit Fraud RealMLP C1 Five Fold', '12': 'Credit Fraud Elastic Solver Verification', '13': 'Credit Fraud Elastic Historical Confirmation', '10': 'Credit Fraud Seed42 Control', '11': 'Credit Fraud C1 Model Bank', '7': 'Credit Fraud Encoding Seed A', '8': 'Credit Fraud TabM Five Fold', '9': 'Credit Fraud Encoding Seed B'};
+  const titles = {'63':'Credit Fraud Count Tree CV','62':'Credit Fraud Fourier Correction CV','61':'Credit Fraud Refit Policy CV','60':'Credit Fraud Atypicality CV','58':'Credit Fraud Sparse Digits CV','57':'Credit Fraud Source Frequency CPU CV','56':'Credit Fraud Gaussian Density CV','55':'Credit Fraud Source Frequency CV','54':'Credit Fraud Digit CNN CV','53':'Credit Fraud Excess Risk CV','52':'Credit Fraud Interaction TE CV','20': 'Credit Fraud C2 Fold Local Distillation', '19': 'Credit Fraud Train Test Shift Probe', '17': 'Credit Fraud C2 Full Data Refit', '15': 'Credit Fraud C2 Source Teachers', '16': 'Credit Fraud C2 Source Confirmation', '14': 'Credit Fraud RealMLP C1 Five Fold', '12': 'Credit Fraud Elastic Solver Verification', '13': 'Credit Fraud Elastic Historical Confirmation', '10': 'Credit Fraud Seed42 Control', '11': 'Credit Fraud C1 Model Bank', '7': 'Credit Fraud Encoding Seed A', '8': 'Credit Fraud TabM Five Fold', '9': 'Credit Fraud Encoding Seed B'};
   titles['21']='Credit Fraud Saved OOF Ensembles';
   titles['22']='Credit Fraud Public Diversity Rank Stacks';
   titles['23']='Credit Fraud TabICL C2 Five Fold';
@@ -2917,6 +3771,7 @@ if (command === 'self-check') {
   titles['43']='Credit Fraud Numeric Token Partition Audit';
   titles['44']='Credit Fraud Token Tail CV';
   titles['45']='Credit Fraud Secondary Meta Validation';
+  titles['59']='Credit Fraud New Foundation Pairs';
   titles['47']='Credit Fraud Missing Family Stack';
   titles['48']='Credit Fraud Count Matched CV';
   titles['49']='Credit Fraud TAN CV';
@@ -2924,7 +3779,64 @@ if (command === 'self-check') {
   titles['51']='Credit Fraud Count Matched Stacks';
   if (resume && (!remote?.versionNumber || !fs.existsSync(`${artifactDir}/summary.json`)))
     throw new Error('Resume requires downloaded checkpoints and the original notebook version');
-  let pipelineSource = resume||multisourceRetry?.serialization ? remote.pipelineSource : tanFrozenSource??tailFrozenSource??supportFrozenSource??cleanlabFrozenSource??smoothFrozenSource??lmFrozenSource??neuralFrozenSource??tabiclFrozenSource??fs.readFileSync('model.py', 'utf8');
+  let targetFrozenSource=null;
+  if (frequencyRecipe && !smoke && !confirmation) {
+    const lease='artifacts/e61-full-launch.lock';
+    const sibling=round==='55'?'57':'55';
+    let fd;
+    try { fd=fs.openSync(lease,'wx'); }
+    catch(error) {
+      if(error.code==='EEXIST')throw new Error('The other E61 backend is taking the full-CV launch slot');
+      throw error;
+    }
+    process.once('exit',()=>{fs.closeSync(fd);fs.unlinkSync(lease);});
+    fs.writeFileSync(fd,String(process.pid));
+    if (fs.existsSync(`artifacts/round${sibling}/remote.json`))
+      throw new Error('E61 full CV already launched on the other backend');
+  }
+  if(newRecipe&&!smoke) {
+    const check=spawnSync(process.execPath,['kaggle.mjs','audit-new-recipe',`--round=${round}`,'--smoke'],
+      {encoding:'utf8',windowsHide:true,timeout:300000,maxBuffer:2*1024*1024});
+    if(check.status!==0)throw new Error('Resource audit failed: '+String(check.stderr||check.stdout).slice(-2000));
+    const folder=`artifacts/round${round}/preflight`;
+    const audited=JSON.parse(fs.readFileSync(folder+'/recipe_audit.json'));
+    if(!audited.resource_probe?.gate_passed||!(audited.resource_probe.full_seconds_projection<=10800))
+      throw new Error('Full recipe exceeds the measured resource budget');
+    targetFrozenSource=JSON.parse(fs.readFileSync(folder+'/remote.json')).pipelineSource;
+  }
+  if(round==='52'&&!smoke) {
+    const check=spawnSync(process.execPath,['kaggle.mjs','audit-target','--round=52','--smoke'],{encoding:'utf8',windowsHide:true,timeout:300000,maxBuffer:2*1024*1024});
+    if(check.status!==0)throw new Error('Target resource audit failed: '+String(check.stderr||check.stdout).slice(-2000));
+    const p=JSON.parse(fs.readFileSync('artifacts/round52/preflight/summary.json')),r=JSON.parse(fs.readFileSync('artifacts/round52/preflight/remote.json'));
+    if(!p.target_audit||!p.resource_probe.gate_passed)throw new Error('Target resource gate failed');
+    targetFrozenSource=r.pipelineSource;
+  }
+  if(round==='61'&&!smoke){
+    const p=JSON.parse(fs.readFileSync('artifacts/round61/preflight/summary.json','utf8'));
+    const r=JSON.parse(fs.readFileSync('artifacts/round61/preflight/remote.json','utf8'));
+    if(p.status!=='smoke_complete'||p.code_sha256!==r.pipeline_sha256||
+       p.c1_progress?.['0_-1']?.fit_rows!==559968||p.c1_progress?.['0_0']?.fit_rows!==447974||
+       !(p.resource_probe?.projected_seconds>0&&p.resource_probe.projected_seconds<42500))
+      throw new Error('E68 measured comparison cost does not fit a Kaggle session');
+    if(confirmation){
+      const primary=JSON.parse(fs.readFileSync('artifacts/round61/policy_audit.json','utf8'));
+      if(primary.source_sha256!==r.pipeline_sha256||primary.split_seed!==42||!primary.frozen_stack?.primary_pass)
+        throw new Error('E68 confirmation requires a passing audited primary comparison');
+    }
+    targetFrozenSource=r.pipelineSource;
+  }
+  const correctionFrozenSource = (fourier || countTree) && !smoke
+    ? JSON.parse(fs.readFileSync(`artifacts/round${round}/preflight/remote.json`, 'utf8')).pipelineSource
+    : null;
+  if (correctionFrozenSource) {
+    const probeAudit = JSON.parse(fs.readFileSync(`artifacts/round${round}/preflight/recipe_audit.json`, 'utf8'));
+    const sourceHash = crypto.createHash('sha256')
+      .update(correctionFrozenSource.replace(/\r\n?/g, '\n').split('"""Kaggle cumulative modeling:').slice(1).join('"""Kaggle cumulative modeling:'))
+      .digest('hex');
+    if (!probeAudit.resource_probe?.gate_passed || probeAudit.source_sha256 !== sourceHash)
+      throw new Error('Correction CV requires the verified source and a passing runtime probe');
+  }
+  let pipelineSource = resume||multisourceRetry?.serialization ? remote.pipelineSource : correctionFrozenSource??targetFrozenSource??tanFrozenSource??tailFrozenSource??supportFrozenSource??cleanlabFrozenSource??smoothFrozenSource??lmFrozenSource??neuralFrozenSource??tabiclFrozenSource??fs.readFileSync('model.py', 'utf8');
   if (!pipelineSource) throw new Error('No frozen pipeline source available for strict resume');
   const migration = round === '14' && resume ? repairNeuralResumeSource(pipelineSource) : round==='33'&&resume ? repairCleanlabResumeSource(pipelineSource) : null;
   const cleanlabCheckpoint=round==='33'&&resume?verifyCleanlabCheckpoint():null;
@@ -2958,21 +3870,36 @@ if (command === 'self-check') {
   }
   const resumeCode = resume ? (cleanlabResumeBootstrap || `\nos.environ['FRAUD_RESUME_DIR'] = str(next(p.parent for p in __import__('pathlib').Path('/kaggle/input').rglob('summary.json') if 'credit-fraud' in str(p)))\n`) +
     (migration ? `os.environ['FRAUD_RESUME_PARENT_CODE_SHA256'] = '${migration.base_sha256}'\n` : '') : '';
-  const request = {newTitle: smoke ? (round === '49' ? 'Credit Fraud TAN Resource Probe' : round === '48' ? 'Credit Fraud Count Matched Resource Probe' : round === '44' ? 'Credit Fraud Token Tail Resource Probe' : round === '40' ? 'Credit Fraud Three Leaf Resource Probe' : round === '38' ? 'Credit Fraud Response Support Probe' : round === '33' ? 'Credit Fraud Cleanlab Resource Probe' : round === '31' ? 'Credit Fraud C2 Smooth Resource Probe' : round === '28' ? 'Credit Fraud Column LM Resource Probe' : round === '27' ? 'Credit Fraud C2 Neural Resource Probe' : round === '23' ? 'Credit Fraud TabICL C2 Resource Probe' : round === '14' ? 'Credit Fraud RealMLP C1 Preflight' : 'Credit Fraud C1 Preflight') : titles[round], hasNewTitle: true,
+  let sparseParent, sparseReplayImage;
+  if(replayE58){
+    const dir=`artifacts/round53${confirmation?'/confirmation':''}`;
+    const r=JSON.parse(fs.readFileSync(dir+'/remote.json'));
+    const audited=JSON.parse(fs.readFileSync(dir+'/recipe_audit.json'));
+    if(audited.seed!==Number(splitSeed)||audited.source_sha256!==r.pipeline_sha256)throw new Error('E58 parent audit differs');
+    sparseReplayImage=r.docker_image;
+    if(!/^gcr\.io\/kaggle[^/]*\/python@sha256:[0-9a-f]{64}$/.test(sparseReplayImage))
+      throw new Error('E58 replay image is unavailable');
+    if(!smoke&&JSON.parse(fs.readFileSync(`artifacts/round${round}/preflight/remote.json`,'utf8')).docker_image!==sparseReplayImage)
+      throw new Error('E64 full replay requires the measured probe image');
+    sparseParent=r.ref.replace(/^\/code\//,'')+'/'+r.executionVersion;
+    const hash=crypto.createHash('sha256').update(fs.readFileSync(dir+'/predictions.npz')).digest('hex');
+    metaEnvironment+=`os.environ['FRAUD_E58_ARCHIVE_SHA256'] = '${hash}'\n`;
+  }
+  const request = {newTitle: smoke ? (round==='61' ? 'Credit Fraud Refit Policy Probe' : countTree ? 'Credit Fraud Count Tree Probe' : fourier ? 'Credit Fraud Fourier Correction Probe' : atypicality ? 'Credit Fraud Atypicality Probe' : sparseDigits ? 'Credit Fraud Sparse Digits Probe' : cpuFrequency ? 'Credit Fraud Source Frequency CPU Probe' : densityRecipe ? 'Credit Fraud Gaussian Density Probe' : round === '55' ? 'Credit Fraud Source Frequency Probe' : round === '54' ? 'Credit Fraud Digit CNN Probe' : round === '53' ? 'Credit Fraud Excess Risk Probe' : round === '52' ? 'Credit Fraud Interaction TE Probe' : round === '49' ? 'Credit Fraud TAN Resource Probe' : round === '48' ? 'Credit Fraud Count Matched Resource Probe' : round === '44' ? 'Credit Fraud Token Tail Resource Probe' : round === '40' ? 'Credit Fraud Three Leaf Resource Probe' : round === '38' ? 'Credit Fraud Response Support Probe' : round === '33' ? 'Credit Fraud Cleanlab Resource Probe' : round === '31' ? 'Credit Fraud C2 Smooth Resource Probe' : round === '28' ? 'Credit Fraud Column LM Resource Probe' : round === '27' ? 'Credit Fraud C2 Neural Resource Probe' : round === '23' ? 'Credit Fraud TabICL C2 Resource Probe' : round === '14' ? 'Credit Fraud RealMLP C1 Preflight' : 'Credit Fraud C1 Preflight') : titles[round]+(confirmation?' Confirmation':''), hasNewTitle: true,
     text: `import os\nos.environ['FRAUD_ROUND'] = '${round}'\nos.environ['FRAUD_SPLIT_SEED'] = '${splitSeed}'\nos.environ['FRAUD_SMOKE'] = '${smoke ? '1' : '0'}'\n${metaEnvironment}${resumeCode}` + pipelineSource, hasText: true,
     language: 'python', hasLanguage: true, kernelType: 'script', hasKernelType: true,
-    isPrivate: true, hasIsPrivate: true, enableGpu: ['8', '11', '12', '13', '14', '15', '16', '17', '20', '23', '27', '28', '31', '33', '35', '38', '40', '44', '48'].includes(round), hasEnableGpu: true,
-    enableInternet: ['43','8', '11', '12', '13', '14', '15', '16', '17', '20', '23', '27', '28', '31', '33', '35', '38', '40', '44', '48'].includes(round), hasEnableInternet: true,
+    isPrivate: true, hasIsPrivate: true, enableGpu: ['61','8', '11', '12', '13', '14', '15', '16', '17', '20', '23', '27', '28', '31', '33', '35', '38', '40', '44', '48', '52', '53', '54', '55'].includes(round), hasEnableGpu: true,
+    enableInternet: ['43','8', '11', '12', '13', '14', '15', '16', '17', '20', '23', '27', '28', '31', '33', '35', '38', '40', '44', '48', '52', '53', '54', '55', '56', '57', '58', '59','60','61','62','63'].includes(round), hasEnableInternet: true,
     competitionDataSources: ['playground-series-s6e11'],
     datasetDataSources: ['uditjain13/credit-card-fraud-detection-2026'],
     kernelDataSources: resume&&!cleanlabCheckpoint ? [`${notebook.userName}/${notebook.kernelSlug}/${remote.versionNumber}`] : [],
     slug: `${notebook.userName}/${notebook.kernelSlug}`, hasSlug: true,
-    sessionTimeoutSeconds: round==='40'?2400:['33','38','44','48'].includes(round) ? (smoke?3000:14400) : round==='31'&&smoke ? 2400 : round==='28'&&!smoke ? 32400 : Number(round) >= 10 ? 7200 : 3900, hasSessionTimeoutSeconds: true,
+    sessionTimeoutSeconds: round==='61'?(smoke?6000:43200):replayE58?(smoke?3000:14400):cpuFrequency?(smoke?3000:14400):densityRecipe?(smoke?1800:3900):round==='40'?2400:['33','38','44','48','52','53','54','55','56','57','58','60','62','63'].includes(round) ? (smoke?3000:14400) : round==='31'&&smoke ? 2400 : round==='28'&&!smoke ? 32400 : Number(round) >= 10 ? 7200 : 3900, hasSessionTimeoutSeconds: true,
     kernelExecutionType: 'SaveAndRunAll', hasKernelExecutionType: true};
-  if(['21','22','24','25','26','29','30','32','34','36','37','39','42','47','50','51'].includes(round)) {
+  if(['21','22','24','25','26','29','30','32','34','36','37','39','42','47','50','51','59'].includes(round)) {
     request.datasetDataSources=['masayakawamata/s6e11-gpt2-target-first-oof'];
     if(round==='22')request.datasetDataSources.push('goodpjw2008/s6e11-oof-bank','megayak/s6e11-target-first-lm');
-    request.kernelDataSources=[10,11,12,14,20,...(round==='22'?[21]:['24','26'].includes(round)?[21,22]:round==='25'?[21,22,23]:round==='29'?[21,22,27]:round==='30'?[21,22,27,28,29]:round==='32'?[21,22,31]:round==='34'?[21,22,33]:round==='36'?[21,22,35]:round==='37'?[21,22]:round==='39'?[21,22,37,38]:round==='42'?[21,22,37]:round==='47'?[21,22,37,42]:round==='50'?[21,22,37,42,47,49]:round==='51'?[21,22,37,42,47,48,49,50]:[])].map(n=>{
+    request.kernelDataSources=[10,11,12,14,20,...(round==='22'?[21]:['24','26'].includes(round)?[21,22]:round==='25'?[21,22,23]:round==='29'?[21,22,27]:round==='30'?[21,22,27,28,29]:round==='32'?[21,22,31]:round==='34'?[21,22,33]:round==='36'?[21,22,35]:round==='37'?[21,22]:round==='39'?[21,22,37,38]:round==='42'?[21,22,37]:['47','59'].includes(round)?[21,22,37,42]:round==='50'?[21,22,37,42,47,49]:round==='51'?[21,22,37,42,47,48,49,50]:[])].map(n=>{
       const r=JSON.parse(fs.readFileSync(`artifacts/round${n}/remote.json`,'utf8'));
       const parts=(r.ref??r.url).replace(/^https?:\/\/[^/]+\//,'').split('/').filter(Boolean).filter(p=>p!=='code');
       return parts.slice(-2).join('/')+'/'+(r.executionVersion??r.versionNumber);
@@ -2984,13 +3911,15 @@ if (command === 'self-check') {
   }
   if(round==='43') {request.datasetDataSources=[];request.kernelDataSources=[];}
   if(round==='49'){request.datasetDataSources=[];request.kernelDataSources=[];request.sessionTimeoutSeconds=smoke?2400:3900;}
-  if(['42','47','50','51'].includes(round))request.datasetDataSources.push('alexchilton/s6e11-frozen-public-banks','mathsonchain/s6e11-fraud-oof-test-17-single-models','masayakawamata/s6e11-tabpack-cpu-starter-predictions');
+  if(['42','47','50','51','59'].includes(round))request.datasetDataSources.push('alexchilton/s6e11-frozen-public-banks','mathsonchain/s6e11-fraud-oof-test-17-single-models','masayakawamata/s6e11-tabpack-cpu-starter-predictions');
   if(['47','50','51'].includes(round))request.datasetDataSources.push('goodpjw2008/s6e11-target-first-gpt2-seed-2026','sadamtorres/ps-s6e11-tabpfn-gbdt-oof-test-pairs');
   if(round==='41') {
     request.datasetDataSources=[];
     request.kernelDataSources=[12,20].map(n=>{const r=JSON.parse(fs.readFileSync(`artifacts/round${n}/remote.json`));return 'abishpius/'+r.ref.split('/').filter(Boolean).at(-1)+'/'+(r.executionVersion??r.versionNumber);});
   }
   if(round==='37')request.datasetDataSources.push('goodpjw2008/s6e11-oof-bank','goodpjw2008/s6e11-compact-lm-seed7');
+  if(round==='59')request.kernelDataSources.push('davutkursun/s6e11-tfms-on-2xt4-do-they-add-to-the-stack/2');
+  if(sparseParent)request.kernelDataSources=[sparseParent];
   if(negativeCleanlabParent)request.kernelDataSources=[`abishpius/credit-fraud-nested-cleanlab-cv/${negativeCleanlabParent.version}`];
   // MCP save_notebook drops data sources; the official API attaches them correctly.
   // Same endpoint and enum serialization as the official kagglesdk client.
@@ -2999,7 +3928,8 @@ if (command === 'self-check') {
     'sessionTimeoutSeconds'].map(key => [key, request[key]]));
   sdkRequest.kernelExecutionType = 'SAVE_AND_RUN_ALL';
   if (request.enableGpu) sdkRequest.machineShape = 'NvidiaTeslaT4';
-  if (['14', '15', '16', '17', '19', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31', '32', '33', '34', '35', '36', '37', '38', '39', '40', '41', '42', '43', '44', '45', '47', '48', '49', '50', '51'].includes(round)) {
+  if (sparseReplayImage) sdkRequest.dockerImage = sparseReplayImage;
+  if (round!=='59' && !densityRecipe && !cpuFrequency && !replayE58 && ['14', '15', '16', '17', '19', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31', '32', '33', '34', '35', '36', '37', '38', '39', '40', '41', '42', '43', '44', '45', '47', '48', '49', '50', '51', '52', '53', '54', '55', '56', '57', '58', '59','60','61','62','63'].includes(round)) {
     const known = await call('get_notebook_info', {userName: 'abishpius',
       kernelSlug: 'credit-fraud-elastic-solver-verification', versionLabel: 'v3', hasVersionLabel: true});
     const image = known.metadata?.docker_image;
@@ -3024,7 +3954,9 @@ if (command === 'self-check') {
         code_sha256: previous.code_sha256, completed_folds: Object.keys(previous.c1_progress ?? {}).length});
   }
   const superseded = supersedePreflight ? {version: remote.executionVersion ?? remote.versionNumber,
-    status: 'cancelled_obsolete', reason: 'Static source review: Lightning teardown moves parameters to CPU; original post-fit CUDA assertion can fail before resource metrics are saved. Both obsolete sessions were identified from official download redirects and cancellation was acknowledged.',
+    status: round==='54' ? 'completed_above_resource_budget' : 'cancelled_obsolete',
+    reason: round==='54' ? 'Reuse map-invariant query features and bound matrix copies; preserve the CNN, feature set and validation.'
+      : 'Static source review: Lightning teardown moves parameters to CPU; original post-fit CUDA assertion can fail before resource metrics are saved. Both obsolete sessions were identified from official download redirects and cancellation was acknowledged.',
     original_manifest: remote, recorded_at: new Date().toISOString()} : remote?.superseded_preflight;
   const manifest = {...result, pipelineSource,
     pipeline_sha256: crypto.createHash('sha256').update(pipelineSource.replace(/\r\n?/g, '\n').split('"""Kaggle cumulative modeling:').slice(1).join('"""Kaggle cumulative modeling:')).digest('hex'),
@@ -3060,7 +3992,9 @@ if (command === 'self-check') {
     fs.writeFileSync(`${artifactDir}/model.log`, log);
     const completed = {};
     for (const line of log.split('\n')) {
-      const match = line.match(/^C1_FOLD_COMPLETE (\d+) (\{.*\})$/);
+      const match = line.match(round==='61'
+        ? /^E68_FIT_COMPLETE (\d+_-?\d+) (\{.*\})$/
+        : /^C1_FOLD_COMPLETE (\d+) (\{.*\})$/);
       if (match) completed[match[1]] = JSON.parse(match[2]);
     }
     if (Object.keys(completed).length && fs.existsSync(`${artifactDir}/remote.json`)) {
@@ -3074,10 +4008,12 @@ if (command === 'self-check') {
   }
   if (output.files) console.log(JSON.stringify(output.files.map(f => f.file_name ?? f.fileName)));
 } else if (command === 'download') {
-  if (!['7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '19', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31', '32', '33', '34', '35', '36', '37', '38', '39', '40', '41', '42', '43', '44', '45', '47', '48', '49', '50', '51'].includes(round)) throw new Error('Earlier archives are preserved; use the existing local files');
+  if (!['7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '19', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31', '32', '33', '34', '35', '36', '37', '38', '39', '40', '41', '42', '43', '44', '45', '47', '48', '49', '50', '51', '52', '53', '54', '55', '56', '57', '58', '59','60','61','62','63'].includes(round)) throw new Error('Earlier archives are preserved; use the existing local files');
   if (fs.existsSync(`${artifactDir}/summary.json`) && JSON.parse(fs.readFileSync(`${artifactDir}/summary.json`, 'utf8')).ensemble_review)
     throw new Error('This archive contains consolidated ensembles; use audit instead of overwriting it with remote base predictions');
-  if(['47','50','51'].includes(round)&&fs.existsSync(`${artifactDir}/summary.json`)&&JSON.parse(fs.readFileSync(`${artifactDir}/summary.json`)).new_submission_review)
+  if(newRecipe&&candidates.length)throw new Error('Preserve locked recipe outputs');
+  if(round==='52'&&fs.existsSync(`${artifactDir}/summary.json`)&&JSON.parse(fs.readFileSync(`${artifactDir}/summary.json`)).target_submission_review)throw new Error('Target submission locks already exist; audit instead of downloading');
+  if(['47','50','51','59'].includes(round)&&fs.existsSync(`${artifactDir}/summary.json`)&&JSON.parse(fs.readFileSync(`${artifactDir}/summary.json`)).new_submission_review)
     throw new Error('E53 predictions already reviewed; audit the locked results instead of overwriting them');
   const status = await call('get_notebook_session_status', notebook);
   if (!['COMPLETE', 'ERROR'].includes(status.status)) throw new Error(`Notebook status: ${status.status}`);
@@ -3108,11 +4044,14 @@ if (command === 'self-check') {
     downloadedSummary.failed_attempts = remote.attempts;
     fs.writeFileSync(`${artifactDir}/summary.json`, JSON.stringify(downloadedSummary, null, 2));
   }
-  if (['39','41','42','43','45','47','50','51'].includes(round)||(['48','49'].includes(round)&&!smoke&&downloadedSummary.status==='complete')) {
+  if (['39','41','42','43','45','47','50','51','59'].includes(round)||round==='61'&&!smoke&&downloadedSummary.status==='complete'||(['48','49','52','53','54','55','56','57','58','60','62','63'].includes(round)&&!smoke&&downloadedSummary.status==='complete')) {
     if(status.status!=='COMPLETE'||downloadedSummary.status!=='complete')throw new Error('Support comparison is incomplete');
-    if(!downloaded.has('candidates.json')||JSON.parse(fs.readFileSync(`${artifactDir}/candidates.json`)).length)throw new Error('Comparison must ship no automatic candidates');
+    const comparisonCandidates=downloaded.has('candidates.json')
+      ? JSON.parse(fs.readFileSync(`${artifactDir}/candidates.json`,'utf8'))
+      : round==='61'?downloadedSummary.candidates:null;
+    if(!Array.isArray(comparisonCandidates)||comparisonCandidates.length)throw new Error('Comparison must ship no automatic candidates');
     console.log('Complete support comparison retrieved; independent review required before submission');
-  } else if (smoke || ['17', '19'].includes(round) || (['33','35'].includes(round)&&status.status==='ERROR'&&!downloadedSummary.status) || (['11', '12', '13', '14', '15', '16', '20', '23', '27', '28', '31', '33', '35', '38', '40', '44', '48'].includes(round) && downloadedSummary.status === 'partial')) {
+  } else if (smoke || ['17', '19'].includes(round) || (['33','35'].includes(round)&&status.status==='ERROR'&&!downloadedSummary.status) || (['11', '12', '13', '14', '15', '16', '20', '23', '27', '28', '31', '33', '35', '38', '40', '44', '48', '52', '53', '54', '55', '56', '57', '58', '59','60','61','62','63'].includes(round) && downloadedSummary.status === 'partial')) {
     console.log(JSON.stringify({status: downloadedSummary.status, error: downloadedSummary.error,
       completed_folds: Object.keys(downloadedSummary.c1_progress ?? {}), note: 'Checkpoint/preflight artifacts only; no submission candidate'}));
   } else {
@@ -3123,14 +4062,53 @@ if (command === 'self-check') {
   }
 } else if (command === 'validate') {
   validateSubmissions();
+} else if (command === 'audit-refit-policy') {
+  auditRefitPolicy();
+} else if (command === 'audit-new-recipe') {
+  auditNewRecipe();
+} else if (command === 'prepare-amount-submission' || command === 'prepare-amount-exploratory') {
+  await prepareAmountSubmission(false,command==='prepare-amount-exploratory');
+} else if (command === 'prepare-recipe-submission') {
+  prepareRecipeSubmission();
+} else if (command === 'audit-target' || command === 'prepare-target-submissions') {
+  auditTarget(command==='prepare-target-submissions');
 } else if (command === 'audit') {
-  if(round==='49')auditTan(); else if(['44','48'].includes(round))auditTailArtifacts(); else if(['42','47','50','51'].includes(round))auditMultisource(); else if (round === '18') auditBlends(); else if (round === '17') prepareRefit(false); else auditPredictions();
-} else if (command === 'submit') {
+  if(round==='49')auditTan(); else if(['44','48'].includes(round))auditTailArtifacts(); else if(['42','47','50','51','59'].includes(round))auditMultisource(); else if (round === '18') auditBlends(); else if (round === '17') prepareRefit(false); else auditPredictions();
+} else if (command === 'submit' || command === 'submit-exploratory') {
+  if(newRecipe) {
+    if(command!=='submit'||smoke||confirmation) throw new Error('Use confirmed primary predictions for submission');
+    if(round==='53'&&candidates[0]?.model==='r53_amount_taper') await prepareAmountSubmission(true,candidates[0].research_only===true);
+    else prepareRecipeSubmission(true);
+  }
+  if(round==='52') {
+    if(command!=='submit'||smoke)throw new Error('Submit only full audited target-encoding outputs');
+    auditTarget();const s=JSON.parse(fs.readFileSync(`${artifactDir}/summary.json`)),review=s.target_submission_review;
+    if(review?.authorization!=='User requested target-encoding experiments and submissions, including exploratory trials'||
+       candidates.length!==2||JSON.stringify(candidates)!==JSON.stringify(review.candidates))throw new Error('Two fixed pre-score target-encoding locks required');
+    for(const [i,w] of [.10,.25].entries()) {
+      const c=candidates[i];
+      if(c.model!==`r52_te_w${Math.round(w*100)}`||c.weight!==w||!c.research_only||
+         crypto.createHash('sha256').update(fs.readFileSync(`${artifactDir}/${c.filename}`)).digest('hex')!==c.sha256)throw new Error('Target-encoding exploratory candidate changed');
+    }
+  }
+  if(command==='submit-exploratory') {
+    if(round!=='44'||smoke)throw new Error('Exploratory authorization is limited to full44');
+    const audit=auditTailArtifacts(true),s=JSON.parse(fs.readFileSync(`${artifactDir}/summary.json`));
+    const lock=s.exploratory_submission_review;
+    const best=[...audit.points].sort((a,b)=>b.oof_auc-a.oof_auc)[0];
+    if(lock?.authorization!=='User explicitly requested a leaderboard trial despite failed promotion gates'||
+       lock.model!=='r44_tail_matched_w10'||lock.model!==best.model||lock.original_promotion_gate_passed!==false||
+       lock.filename!=='submission_r44_tail_matched_w10.csv'||lock.oof_auc!==best.oof_auc||
+       lock.predictions_sha256!==crypto.createHash('sha256').update(fs.readFileSync(`${artifactDir}/predictions.npz`)).digest('hex')||
+       lock.sha256!==crypto.createHash('sha256').update(fs.readFileSync(`${artifactDir}/${lock.filename}`)).digest('hex'))
+      throw new Error('Exploratory candidate differs from explicit authorization and pre-score lock');
+    candidates=[lock];validateSubmissions(readPredictionArchive(`${artifactDir}/predictions.npz`));
+  }
   if(['23','24','26','27','28'].includes(round))throw new Error('New foundation/ranking/conditional experiments require completed artifact/source review and pre-score candidate locks before submission');
-  if(['29','30','32','34','36','37','39','42','44','47','50','51'].includes(round)) {
+  if(command==='submit'&&['29','30','32','34','36','37','39','42','44','47','50','51'].includes(round)) {
     const followupState=round==='34'?JSON.parse(fs.readFileSync(`${artifactDir}/summary.json`)):null;
     const followup=followupState?.cleanlab_logit_review??followupState?.cleanlab_member_review;
-    const audit=round==='44'?auditTailArtifacts(true):['42','47','50','51'].includes(round)?auditMultisource():round==='39'?auditSupportComparison():round==='37'?auditExpansion():followup?auditCleanlabMembers(true,followupState.cleanlab_logit_review?'logit':'probability'):round==='30'?auditColumnEvidenceEnsembles():auditNeuralEnsembles(),review=followup??JSON.parse(fs.readFileSync(`${artifactDir}/summary.json`)).new_submission_review;
+    const audit=round==='44'?auditTailArtifacts(true):['42','47','50','51','59'].includes(round)?auditMultisource():round==='39'?auditSupportComparison():round==='37'?auditExpansion():followup?auditCleanlabMembers(true,followupState.cleanlab_logit_review?'logit':'probability'):round==='30'?auditColumnEvidenceEnsembles():auditNeuralEnsembles(),review=followup??JSON.parse(fs.readFileSync(`${artifactDir}/summary.json`)).new_submission_review;
     if(round==='44'&&(smoke||review?.requires_secondary_outer_validation&&!review?.secondary_outer_validation_passed))throw new Error('Tail finalist requires actual secondary outer validation before submission');
     if(['50','51'].includes(round)&&review?.requires_secondary_outer_validation&&!review?.secondary_outer_validation_passed)throw new Error('New internal finalist requires actual secondary outer validation before submission');
     if(!review?.authorization||!review.research_meta_cv_only||!candidates.length||candidates.length>2||candidates.length!==review.candidates.length)throw new Error('New neural candidate review locks missing');
@@ -3226,7 +4204,7 @@ if (command === 'self-check') {
     fs.writeFileSync(ledgerPath, JSON.stringify(ledger, null, 2));
     entry.result = await call('submit_to_competition', {
       competitionName: 'playground-series-s6e11', blobFileTokens: upload.token,
-      submissionDescription: ['14', '15', '17', '18', '20', '21', '22', '25', '29', '30', '32', '34', '36', '37', '39', '42', '44', '47', '48', '49', '50', '51'].includes(round) ? candidates.find(c => c.model === name).description : name.includes('gpt2_blend')
+      submissionDescription: ['14', '15', '17', '18', '20', '21', '22', '25', '29', '30', '32', '34', '36', '37', '39', '42', '44', '47', '48', '49', '50', '51', '52', '53', '54', '55', '56', '57', '58', '59','60','61','62','63'].includes(round) ? candidates.find(c => c.model === name).description : name.includes('gpt2_blend')
         ? `75% verified C1 elastic-net + 25% GPT-2; five-fold seed42 OOF ${oof_auc}; GPT-2 by Masaya Kawamata, Chris Deotte method; CC BY 4.0 dataset v2`
         : `Round ${round}: ${name}; stratified ${round === '1' ? 3 : 5}-fold CV; OOF ${oof_auc ?? 'archived'}`, hasSubmissionDescription: true});
     entry.state = 'submitted';
